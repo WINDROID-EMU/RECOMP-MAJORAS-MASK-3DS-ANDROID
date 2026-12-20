@@ -296,16 +296,22 @@ uvec4 g_decode_bytes(uint f, uint p0, uint p1, uint p2, uint p3) {
     }
 }
 // decode from / encode into a 32-bit-packed byte buffer (B: its uint array) at byte offset o
-#define G_DECODE(B, f, o) g_decode_bytes(f, G_RD8(B, o), G_RD8(B, (o) + 1u), \
-    g_bpp(f) > 2u ? G_RD8(B, (o) + 2u) : 0u, g_bpp(f) > 3u ? G_RD8(B, (o) + 3u) : 0u)
+// Fast aligned paths avoid expensive atomic RMW loops on mobile Mali/Adreno SSBOs.
+#define G_DECODE(B, f, o) (((f) == 0u && (((o) & 3u) == 0u)) \
+    ? g_decode_bytes(0u, B[(o) >> 2] & 255u, (B[(o) >> 2] >> 8) & 255u, (B[(o) >> 2] >> 16) & 255u, B[(o) >> 2] >> 24) \
+    : g_decode_bytes(f, G_RD8(B, o), G_RD8(B, (o) + 1u), \
+        g_bpp(f) > 2u ? G_RD8(B, (o) + 2u) : 0u, g_bpp(f) > 3u ? G_RD8(B, (o) + 3u) : 0u))
 #define G_ENCODE(B, f, c, o) { const uint ff = f; const uvec4 cc = c; const uint oo = o; \
-    if (ff == 0u) { G_WR8(B, oo, cc.a); G_WR8(B, oo + 1u, cc.b); G_WR8(B, oo + 2u, cc.g); G_WR8(B, oo + 3u, cc.r); } \
-    else if (ff == 1u) { G_WR8(B, oo, cc.b); G_WR8(B, oo + 1u, cc.g); G_WR8(B, oo + 2u, cc.r); } \
+    if (ff == 0u) { \
+        if ((oo & 3u) == 0u) { B[oo >> 2] = cc.a | (cc.b << 8) | (cc.g << 16) | (cc.r << 24); } \
+        else { G_WR8(B, oo, cc.a); G_WR8(B, oo + 1u, cc.b); G_WR8(B, oo + 2u, cc.g); G_WR8(B, oo + 3u, cc.r); } \
+    } else if (ff == 1u) { G_WR8(B, oo, cc.b); G_WR8(B, oo + 1u, cc.g); G_WR8(B, oo + 2u, cc.r); } \
     else { uint v; \
         if (ff == 2u) v = ((cc.r >> 3) << 11) | ((cc.g >> 2) << 5) | (cc.b >> 3); \
         else if (ff == 3u) v = ((cc.r >> 3) << 11) | ((cc.g >> 3) << 6) | ((cc.b >> 3) << 1) | (cc.a >> 7); \
         else v = ((cc.r >> 4) << 12) | ((cc.g >> 4) << 8) | ((cc.b >> 4) << 4) | (cc.a >> 4); \
-        G_WR8(B, oo, v & 255u); G_WR8(B, oo + 1u, (v >> 8) & 255u); } }
+        if ((oo & 1u) == 0u) { const uint _sh = (oo & 2u) << 3; atomicAnd(B[oo >> 2], ~(65535u << _sh)); atomicOr(B[oo >> 2], v << _sh); } \
+        else { G_WR8(B, oo, v & 255u); G_WR8(B, oo + 1u, (v >> 8) & 255u); } } }
 )";
 
 // upright display image: p = texture width, rows used, flip (bit 0) and black keyed out (bit 1), first row

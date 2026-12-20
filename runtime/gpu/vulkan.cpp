@@ -81,9 +81,10 @@ VkPhysicalDevice phys;
 VkDevice dev;
 VkQueue queue;
 u32 qfam = 0;
-// Presenting on this device (gpu_iface.h's present_device): SDL's Vulkan renderer submits to queue 0 of qfam from
-// the UI thread, our work then goes to queue 1. queue_mtx: around our submissions (present_hold keeps them back
-// while SDL waits for the whole device).
+// Presenting on this device (gpu_iface.h's present_device): with two queues SDL's Vulkan renderer submits to
+// queue 0 of qfam from the UI thread and our work goes to queue 1; single-queue families (Adreno 6xx / Turnip)
+// share queue 0, ordered by the timeline semaphore and by submission order on the UI thread. queue_mtx: around
+// our submissions (present_hold keeps them back while SDL waits for the whole device).
 bool present_ok = false;
 VkQueue sdl_queue = VK_NULL_HANDLE;
 std::mutex &queue_mtx = *new std::mutex;
@@ -96,7 +97,12 @@ u32 S = 1;                     // internal resolution scale
 u32 MS = 1;                    // MSAA samples (GPU_MSAA)
 u32 aniso = 1;                 // max anisotropy (GPU_ANISO)
 bool scale_fixed = false;      // GPU_SCALE given
+#ifdef __ANDROID__
+// TBDR mobile GPUs: MSAA resolves and anisotropic taps cost memory bandwidth, so the defaults are off
+constexpr u32 kDefaultMSAA = 1, kDefaultAniso = 1;
+#else
 constexpr u32 kDefaultMSAA = 4, kDefaultAniso = 16;
+#endif
 std::atomic<u32> want_scale{0};
 bool active = false, tried = false;
 bool log_timing = false, eager_writeback = false, dump_shaders = false, sync_shaders = false, verify_keys = false;
@@ -509,6 +515,7 @@ std::vector<u32> compile_glsl(const std::string &src, shaderc_shader_kind kind, 
     thread_local shaderc_compile_options_t opt = [] {
         shaderc_compile_options_t o = shaderc_compile_options_initialize();
         shaderc_compile_options_set_target_env(o, shaderc_target_env_vulkan, shaderc_env_version_vulkan_1_3);
+        shaderc_compile_options_set_optimization_level(o, shaderc_optimization_level_performance);
         return o;
     }();
     shaderc_compilation_result_t r = shaderc_compile_into_spv(sc, src.data(), src.size(), kind, name, "main", opt);
@@ -1016,7 +1023,24 @@ struct VTex {
     ImgP src, mid;             // level 0 as decoded; the sharp filter's 2x image (at 4x)
     std::vector<u32> prev;     // level 0 as decoded (CPU copy, compared with the new contents)
 };
-std::unordered_map<std::string, VTex> tex_cache;
+struct TexKey {
+    u32 addr, w, h, fmt_levels;
+    bool operator==(const TexKey &o) const {
+        return addr == o.addr && w == o.w && h == o.h && fmt_levels == o.fmt_levels;
+    }
+};
+struct TexKeyHash {
+    size_t operator()(const TexKey &k) const {
+        u64 h = ((u64)k.addr << 32) | k.fmt_levels;
+        u64 d = ((u64)k.w << 32) | k.h;
+        h ^= d * 0x9e3779b97f4a7c15ull;
+        h ^= h >> 30;
+        h *= 0xbf58476d1ce4e5b9ull;
+        h ^= h >> 27;
+        return (size_t)h;
+    }
+};
+std::unordered_map<TexKey, VTex, TexKeyHash> tex_cache;
 std::atomic<int> want_filter{0};  // set_texture_filter (any thread), applied by the GX thread at the next flush
 int tf_mode = 0;
 u64 flush_no = 0;
@@ -1162,8 +1186,7 @@ void verify_partial(const TexEntry *e, const VTex &m, u32 f, u32 u, u32 wraps) {
 const Img *get_texture(const TexEntry *e, const TexUnitState *up = nullptr, u32 *ul = nullptr) {
     if (ul) *ul = 0;
     if (!e || e->lv.empty() || e->lv[0].data.empty()) return nullptr;
-    char key[64];
-    snprintf(key, sizeof key, "%08x:%u:%u:%u:%u", e->addr, e->w, e->h, e->fmt, e->levels);
+    const TexKey key{e->addr, e->w, e->h, (e->fmt & 0xffffu) | ((e->levels & 0xffffu) << 16)};
     VTex &m = tex_cache[key];
     const int want = up ? tf_mode : 0;
     if (m.tex && m.hash == e->hash && m.req == want) {
@@ -1442,7 +1465,11 @@ void pipe_worker() {
 }
 void start_workers() {  // (pipe_mtx held)
     if (pipe_workers) return;
+#ifdef __ANDROID__
+    pipe_workers = 2;  // shader compilation competes with the game for the big cores
+#else
     pipe_workers = (int)std::clamp(std::thread::hardware_concurrency() / 2, 2u, 6u);
+#endif
     for (int i = 0; i < pipe_workers; i++) std::thread(pipe_worker).detach();
 }
 void record_key(const std::string &key) {  // (pipe_mtx held)
@@ -2155,22 +2182,19 @@ bool init_device() {
         e13.pNext = &elr;
     }
 #endif
-    // A second queue is reserved for SDL's renderer when presenting on this device.
-    // On single-queue drivers (notably Turnip on Adreno 6xx, where qf[qfam].queueCount == 1),
-    // present_ok safely stays false and presentation falls back to CPU readback without crashing
-    // until explicit single-queue sharing is implemented.
-    present_ok = present_inst && qf[qfam].queueCount >= 2 && has_ext(dep, VK_KHR_SWAPCHAIN_EXTENSION_NAME);
-#ifdef __ANDROID__
-    if (present_inst && qf[qfam].queueCount < 2)
-        LOG("gpu vulkan: queue family %u exposes only %u queue(s) (e.g. Adreno 6xx / Turnip); "
-            "falling back to CPU readback presentation\n",
-            qfam, qf[qfam].queueCount);
-#endif
+    // A second queue is reserved for SDL's renderer when presenting on this device. Single-queue families
+    // (Adreno 6xx / Turnip expose one) share it: submissions are ordered by the timeline semaphore and by
+    // submission order on the UI thread.
+    present_ok = present_inst && has_ext(dep, VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+    const u32 nqueues = present_ok ? std::min<u32>(2, qf[qfam].queueCount) : 1;
+    if (present_ok && nqueues < 2)
+        LOG("gpu vulkan: queue family %u has a single queue (e.g. Adreno 6xx / Turnip); presenting shares it\n",
+            qfam);
     if (present_ok) dexts.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
     const float prio[2] = {1.0f, 1.0f};
     VkDeviceQueueCreateInfo qci{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
     qci.queueFamilyIndex = qfam;
-    qci.queueCount = present_ok ? 2 : 1;
+    qci.queueCount = nqueues;
     qci.pQueuePriorities = prio;
     VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     dci.pNext = &e2;
@@ -2185,7 +2209,7 @@ bool init_device() {
 #ifdef RECOMP_USE_VOLK
     volkLoadDevice(dev);
 #endif
-    vkGetDeviceQueue(dev, qfam, present_ok ? 1 : 0, &queue);
+    vkGetDeviceQueue(dev, qfam, nqueues > 1 ? 1 : 0, &queue);
     if (present_ok) vkGetDeviceQueue(dev, qfam, 0, &sdl_queue);
     vkPushDescriptors = (PFN_vkCmdPushDescriptorSetKHR)vkGetDeviceProcAddr(dev, "vkCmdPushDescriptorSetKHR");
     // depth / stencil format
@@ -2342,7 +2366,11 @@ bool vk_init() {
     if (!vs_module || !full_module) return false;
     const char *sc = getenv("GPU_SCALE");
     scale_fixed = sc && atoi(sc) > 0;
+#ifdef __ANDROID__
+    S = scale_fixed ? (u32)std::clamp(atoi(sc), 1, 4) : 1;  // mobile: native resolution; auto can still raise it
+#else
     S = scale_fixed ? (u32)std::clamp(atoi(sc), 1, 4) : 2;
+#endif
     storage_align = std::max<VkDeviceSize>(props.limits.minStorageBufferOffsetAlignment, 4);
     const char *ms = getenv("GPU_MSAA");
     MS = ms ? (u32)std::clamp(atoi(ms), 1, 8) : kDefaultMSAA;
@@ -2687,15 +2715,17 @@ void vk_flush(const RTConfig &rt, const MBatch &mb) {
         VkImageView tv[3], fv[5];
         VkSampler sm[3];
     };
-    std::vector<Prep> preps;
-    preps.reserve(mb.segs.size());
+    thread_local std::vector<Prep> preps;
+    preps.clear();
+    if (preps.capacity() < mb.segs.size()) preps.reserve(mb.segs.size());
     size_t uoff = 0;
     auto ualloc = [&](size_t n) {
         const size_t o = (uoff + kUniformAlign - 1) & ~(kUniformAlign - 1);
         uoff = o + n;
         return o;
     };
-    std::unordered_map<const void *, size_t> lut_map;  // a LUT snapshot's place in the buffer
+    thread_local std::unordered_map<const void *, size_t> lut_map;  // a LUT snapshot's place in the buffer
+    lut_map.clear();
     const Slice us = arena(uniform_bytes(mb));
     u8 *ub = us.p;
     for (const MSeg &seg : mb.segs) {
@@ -2933,29 +2963,81 @@ void vk_flush(const RTConfig &rt, const MBatch &mb) {
     }
     bool wrote_color = false, wrote_depth = false;
     VkPipeline bound = VK_NULL_HANDLE;
+    // Track dynamic state to avoid redundant vkCmdSet* calls (cuts CPU overhead in gx on Android)
+    bool d_init = false;
+    VkCompareOp last_dcmp = VK_COMPARE_OP_ALWAYS;
+    VkBool32 last_dwrite = VK_FALSE;
+    VkBool32 last_sten = VK_FALSE;
+    u32 last_st_fail = ~0u, last_st_zpass = ~0u, last_st_zfail = ~0u, last_st_func = ~0u;
+    u32 last_st_mask_in = ~0u, last_st_mask_w = ~0u, last_st_ref = ~0u;
+    VkCullModeFlags last_cull = VK_CULL_MODE_NONE;
+    u32 last_bc = 0;
+    VkRect2D last_sc = full;
+    vkCmdSetDepthTestEnable(cb, VK_TRUE);
     for (const Prep &pr : preps) {
         const DrawState &ds = *pr.seg->ds;
         if (pr.pipe->ps != bound) {
             vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pr.pipe->ps);
             bound = pr.pipe->ps;
         }
-        vkCmdSetDepthTestEnable(cb, VK_TRUE);
-        vkCmdSetDepthCompareOp(cb, ds.depth_test ? cmp_op(ds.depth_func) : VK_COMPARE_OP_ALWAYS);
-        vkCmdSetDepthWriteEnable(cb, ds.depth_write ? VK_TRUE : VK_FALSE);
-        vkCmdSetStencilTestEnable(cb, ds.stencil ? VK_TRUE : VK_FALSE);
+        const VkCompareOp dcmp = ds.depth_test ? cmp_op(ds.depth_func) : VK_COMPARE_OP_ALWAYS;
+        const VkBool32 dwrite = ds.depth_write ? VK_TRUE : VK_FALSE;
+        const VkBool32 sten = ds.stencil ? VK_TRUE : VK_FALSE;
+        if (!d_init || dcmp != last_dcmp) {
+            vkCmdSetDepthCompareOp(cb, dcmp);
+            last_dcmp = dcmp;
+        }
+        if (!d_init || dwrite != last_dwrite) {
+            vkCmdSetDepthWriteEnable(cb, dwrite);
+            last_dwrite = dwrite;
+        }
+        if (!d_init || sten != last_sten) {
+            vkCmdSetStencilTestEnable(cb, sten);
+            last_sten = sten;
+        }
         if (ds.stencil) {
-            vkCmdSetStencilOp(cb, VK_STENCIL_FACE_FRONT_AND_BACK, (VkStencilOp)(ds.st_fail & 7),
-                              (VkStencilOp)(ds.st_zpass & 7), (VkStencilOp)(ds.st_zfail & 7), cmp_op(ds.st_func));
-            vkCmdSetStencilCompareMask(cb, VK_STENCIL_FACE_FRONT_AND_BACK, ds.st_mask_in);
-            vkCmdSetStencilWriteMask(cb, VK_STENCIL_FACE_FRONT_AND_BACK, ds.st_mask_w);
-            vkCmdSetStencilReference(cb, VK_STENCIL_FACE_FRONT_AND_BACK, ds.st_ref);
+            if (ds.st_fail != last_st_fail || ds.st_zpass != last_st_zpass || ds.st_zfail != last_st_zfail ||
+                ds.st_func != last_st_func) {
+                vkCmdSetStencilOp(cb, VK_STENCIL_FACE_FRONT_AND_BACK, (VkStencilOp)(ds.st_fail & 7),
+                                  (VkStencilOp)(ds.st_zpass & 7), (VkStencilOp)(ds.st_zfail & 7), cmp_op(ds.st_func));
+                last_st_fail = ds.st_fail;
+                last_st_zpass = ds.st_zpass;
+                last_st_zfail = ds.st_zfail;
+                last_st_func = ds.st_func;
+            }
+            if (ds.st_mask_in != last_st_mask_in) {
+                vkCmdSetStencilCompareMask(cb, VK_STENCIL_FACE_FRONT_AND_BACK, ds.st_mask_in);
+                last_st_mask_in = ds.st_mask_in;
+            }
+            if (ds.st_mask_w != last_st_mask_w) {
+                vkCmdSetStencilWriteMask(cb, VK_STENCIL_FACE_FRONT_AND_BACK, ds.st_mask_w);
+                last_st_mask_w = ds.st_mask_w;
+            }
+            if (ds.st_ref != last_st_ref) {
+                vkCmdSetStencilReference(cb, VK_STENCIL_FACE_FRONT_AND_BACK, ds.st_ref);
+                last_st_ref = ds.st_ref;
+            }
         }
         // PICA culling (by the winding in PICA window coordinates, y up)
-        vkCmdSetCullMode(cb, ds.cull == 1 ? VK_CULL_MODE_FRONT_BIT : ds.cull == 2 ? VK_CULL_MODE_BACK_BIT : VK_CULL_MODE_NONE);
+        const VkCullModeFlags cull =
+            ds.cull == 1 ? VK_CULL_MODE_FRONT_BIT : ds.cull == 2 ? VK_CULL_MODE_BACK_BIT : VK_CULL_MODE_NONE;
+        if (cull != last_cull) {
+            vkCmdSetCullMode(cb, cull);
+            last_cull = cull;
+        }
         const u32 bc = ds.blend_color;
-        const float bcf[4] = {(bc & 255) / 255.0f, ((bc >> 8) & 255) / 255.0f, ((bc >> 16) & 255) / 255.0f, (bc >> 24) / 255.0f};
-        vkCmdSetBlendConstants(cb, bcf);
-        vkCmdSetScissor(cb, 0, 1, &pr.sc);
+        if (!d_init || bc != last_bc) {
+            const float bcf[4] = {(bc & 255) / 255.0f, ((bc >> 8) & 255) / 255.0f, ((bc >> 16) & 255) / 255.0f,
+                                  (bc >> 24) / 255.0f};
+            vkCmdSetBlendConstants(cb, bcf);
+            last_bc = bc;
+        }
+        if (pr.sc.offset.x != last_sc.offset.x || pr.sc.offset.y != last_sc.offset.y ||
+            pr.sc.extent.width != last_sc.extent.width || pr.sc.extent.height != last_sc.extent.height) {
+            vkCmdSetScissor(cb, 0, 1, &pr.sc);
+            last_sc = pr.sc;
+        }
+        d_init = true;
         const float fov_scale = (g_settings.fov != 100) ? (100.0f / (float)g_settings.fov) : 0.0f;
         u32 fov_bits = 0;
         memcpy(&fov_bits, &fov_scale, sizeof fov_bits);

@@ -91,6 +91,9 @@ layout(std140, set = 0, binding = 0) uniform Uni {
 float round_hu(float x) { const float r = floor(x); return x - r >= 0.5 ? r + 1.0 : r; }
 vec4 round_hu(vec4 x) { const vec4 r = floor(x); return r + vec4(greaterThanEqual(x - r, vec4(0.5))); }
 #define round(x) round_hu(x)
+// Exact x / 255 for x in [0, 65534] (avoids slow 32-bit integer division on mobile Mali/Adreno ALUs)
+int div255(int x) { return (x + 1 + (x >> 8)) >> 8; }
+ivec3 div255(ivec3 x) { return (x + 1 + (x >> 8)) >> 8; }
 )";
 
 namespace {
@@ -151,18 +154,29 @@ std::string alpha_mod(u32 m, const char *v) {
     return b;
 }
 // combiner op on int3 (T = "int3") or int; a, b, c are expression names
-std::string combine(u32 op, const char *a, const char *b, const char *c, bool vec) {
+std::string combine(u32 op, const char *a, const char *b, const char *c, bool vec, bool glsl) {
     char o[256];
     const char *k255 = vec ? "int3(255)" : "255";
     switch (op) {
     case 0: snprintf(o, sizeof o, "%s", a); break;
-    case 1: snprintf(o, sizeof o, "(%s * %s / 255)", a, b); break;
+    case 1:
+        snprintf(o, sizeof o, glsl ? "div255(%s * %s)" : "(%s * %s / 255)", a, b);
+        break;
     case 2: snprintf(o, sizeof o, "min(%s + %s, %s)", a, b, k255); break;
     case 3: snprintf(o, sizeof o, "clamp(%s + %s - 128, 0, 255)", a, b); break;
-    case 4: snprintf(o, sizeof o, "((%s * %s + %s * (255 - %s)) / 255)", a, c, b, c); break;
+    case 4:
+        snprintf(o, sizeof o, glsl ? "div255(%s * %s + %s * (255 - %s))" : "((%s * %s + %s * (255 - %s)) / 255)",
+                 a, c, b, c);
+        break;
     case 5: snprintf(o, sizeof o, "max(%s - %s, 0)", a, b); break;
-    case 8: snprintf(o, sizeof o, "min((%s * %s + 255 * %s) / 255, %s)", a, b, c, k255); break;
-    case 9: snprintf(o, sizeof o, "(min(%s + %s, %s) * %s / 255)", a, b, k255, c); break;
+    case 8:
+        snprintf(o, sizeof o, glsl ? "min(div255(%s * %s + 255 * %s), %s)" : "min((%s * %s + 255 * %s) / 255, %s)",
+                 a, b, c, k255);
+        break;
+    case 9:
+        snprintf(o, sizeof o, glsl ? "div255(min(%s + %s, %s) * %s)" : "(min(%s + %s, %s) * %s / 255)",
+                 a, b, k255, c);
+        break;
     default: snprintf(o, sizeof o, "%s", a); break;
     }
     return o;
@@ -451,13 +465,14 @@ std::string gen_fs_body(const DrawState &ds, const FsOptions &opt, bool &hwb_out
     fetch_out = fetch;
     if (g.glsl) {
         g.s = kCommonGLSL;
+        if (!ds.alpha_test && ds.scissor_mode != 1 && !fdep) g.f("layout(early_fragment_tests) in;\n");
         glsl_resources(g, ds, opt, fetch);
         if (fetch) g.f("vec4 dstc;\n");
         g.f("struct FOut { vec4 c; float d; };\n");
         g.f("uint rc(float f) { const float v = round(f * 255.0); return v > 0.0 ? (v >= 255.0 ? 255u : uint(v)) : 0u; }\n"
             "uvec4 tou(vec4 c) { return uvec4(round(saturate(c) * 255.0)); }\n"
             "uvec4 unpack(uint c) { return uvec4(c & 255u, (c >> 8) & 255u, (c >> 16) & 255u, c >> 24); }\n"
-            "uvec4 packl(vec4 v) { uvec4 o; for (int i = 0; i < 4; i++) { float x = isnan(v[i]) ? 0.0 : clamp(v[i], 0.0, 1.0); o[i] = uint(x * 255.0); } return o; }\n");
+            "uvec4 packl(vec4 v) { return uvec4(clamp(mix(v, vec4(0.0), isnan(v)), 0.0, 1.0) * 255.0); }\n");
         if (ds.need_shade && ds.lighting)
             g.f("float lutv_(uint s, float r, bool absm, bool two) {\n"
                 "    if (isnan(r)) r = 0.0; uint idx; float delta;\n"
@@ -493,11 +508,13 @@ std::string gen_fs_body(const DrawState &ds, const FsOptions &opt, bool &hwb_out
         for (int f = 1; f < 6; f++) g.f(", texture2d<float> f%d [[texture(%d)]]", f, 2 + f);
     g.f("%s) {\n    FOut o;\n", hwb || !ds.need_shade ? "" : ", float4 dstc [[color(0)]]");
     }
-    // depth
-    g.f("    float zd = in.zw.x / in.zw.y * u.depth.x + u.depth.y;\n");
-    if (ds.wbuffer) g.f("    zd *= in.zw.y;\n");
-    g.f("    zd = zd > 0.0 ? min(zd, 1.0) : 0.0;\n");
-    if (fdep) g.f("    o.d = float(uint(zd * u.rt.w)) * u.depth.z;\n");
+    // depth (only needed when writing fragment depth for W-buffer or computing fog)
+    if (fdep || ds.fog) {
+        g.f("    float zd = in.zw.x / in.zw.y * u.depth.x + u.depth.y;\n");
+        if (ds.wbuffer) g.f("    zd *= in.zw.y;\n");
+        g.f("    zd = zd > 0.0 ? min(zd, 1.0) : 0.0;\n");
+        if (fdep) g.f("    o.d = float(uint(zd * u.rt.w)) * u.depth.z;\n");
+    }
     if (ds.scissor_mode == 1)
         g.f("    { const float2 pp = floor(in.pos.xy / u.rt.z); const int px = int(pp.x), py = int(u.rt.y) - 1 - int(pp.y);\n"
             "      if (px >= u.scissor.x && px < u.scissor.z && py >= u.scissor.y && py < u.scissor.w) discard_fragment(); }\n");
@@ -589,13 +606,13 @@ std::string gen_fs_body(const DrawState &ds, const FsOptions &opt, bool &hwb_out
             g.f("      const int dd = ((c0.r * 2 - 255) * (c1.r * 2 - 255) + 128) / 256 + ((c0.g * 2 - 255) * (c1.g * 2 - 255) + 128) / 256 + ((c0.b * 2 - 255) * (c1.b * 2 - 255) + 128) / 256;\n"
                 "      int3 r = int3(clamp(dd, 0, 255));\n");
         else
-            g.f("      int3 r = %s;\n", combine(t.cop, "c0", "c1", "c2", true).c_str());
+            g.f("      int3 r = %s;\n", combine(t.cop, "c0", "c1", "c2", true, g.glsl).c_str());
         if (t.cop == 7)
             g.f("      int a = r.x;\n");
         else if (t.aop == 6 || t.aop == 7)
             g.f("      int a = 0;\n");
         else
-            g.f("      int a = %s;\n", combine(t.aop, "a0", "a1", "a2", false).c_str());
+            g.f("      int a = %s;\n", combine(t.aop, "a0", "a1", "a2", false, g.glsl).c_str());
         if (t.cmul != 1) g.f("      r = min(r * %u, int3(255));\n", t.cmul);
         if (t.amul != 1) g.f("      a = min(a * %u, 255);\n", t.amul);
         g.f("      outc = uint4(uint3(r), uint(a));\n      buf = nxt;\n");
