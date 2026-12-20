@@ -34,7 +34,11 @@ namespace {
 SDL_Window *win;
 SDL_Renderer *ren;
 bool open_ = false;
-constexpr const char *kDevice = TARGET_OS_IOS ? "device" : TARGET_OS_OSX ? "Mac" : "computer";  // whose clock the 3DS clock follows
+#if TARGET_OS_IOS || defined(__ANDROID__)
+constexpr const char *kDevice = "device";  // whose clock the 3DS clock follows
+#else
+constexpr const char *kDevice = TARGET_OS_OSX ? "Mac" : "computer";  // whose clock the 3DS clock follows
+#endif
 float fps = 0;
 
 // ---- text
@@ -214,7 +218,7 @@ std::vector<Row> rows(Page p) {
                          confirm("Leave this game? Progress since its last save is lost.", [] { frontend_choose_game(); });
                      }});
 #endif
-#if !TARGET_OS_IOS  // (iOS apps are left from the app switcher)
+#if !TARGET_OS_IOS && !defined(__ANDROID__)  // (iOS apps are left from the app switcher)
         r.push_back({"Quit", "", "", nullptr, [] {
                          confirm("Quit? Progress since the game's last save is lost.", [] { frontend_quit(); });
                      }});
@@ -230,7 +234,7 @@ std::vector<Row> rows(Page p) {
                          "After a crash or closing without saving, the game goes on from what it last wrote without "
                          "scolding you (Resetti). Applies at the next launch.",
                          [&s](int) { s.forgive_unsaved = !s.forgive_unsaved; }});
-#if !TARGET_OS_IOS
+#if !TARGET_OS_IOS && !defined(__ANDROID__)
         r.push_back({TARGET_OS_OSX ? "Show in Finder" : "Show the folder", "", "", nullptr,
                      [] { platform::open_folder(kernel::save_root()); }});
 #endif
@@ -304,7 +308,7 @@ std::vector<Row> rows(Page p) {
                              s.tex_filter = (s.tex_filter + d + n) % n;
                              gpu::set_texture_filter(s.tex_filter);
                          }});
-#if !TARGET_OS_IOS
+#if !TARGET_OS_IOS && !defined(__ANDROID__)
         r.push_back({"Separate windows", s.split ? "One per screen" : "Off",
                      "Put each screen on its own display; F11 makes the window you are in fullscreen.", [&s](int) {
                          s.split = !s.split;
@@ -320,6 +324,12 @@ std::vector<Row> rows(Page p) {
                          s.layout = (s.layout + d + n) % n;
                          frontend_set_layout(s.layout);
                      }});
+        r.push_back({"Fill screen (no borders)", onoff(s.fill_screen),
+                     "Stretches the top screen edge-to-edge in single-screen layouts to remove side borders.",
+                     [&s](int) { s.fill_screen = !s.fill_screen; }});
+        r.push_back({"Field of view", std::to_string(s.fov) + "%",
+                     "Adjusts 3D camera FOV (100% = default, higher = wider view).",
+                     [&s](int d) { s.fov = std::clamp(s.fov + d * 10, 70, 140); }});
         {
             static const std::vector<std::string> pip_names = {"Off", "When it changes", "Always"},
                                                    corners = {"Top right", "Top left", "Bottom right", "Bottom left"},
@@ -351,7 +361,7 @@ std::vector<Row> rows(Page p) {
                              "uses the stored item.",
                              [&s](int d) { cycle(s.hud, {0, 1, 2}, d); }});
         }
-#if !TARGET_OS_IOS
+#if !TARGET_OS_IOS && !defined(__ANDROID__)
         r.push_back({"Fullscreen", onoff(s.fullscreen), "", [&s](int) {
                          s.fullscreen = !s.fullscreen;
                          frontend_set_fullscreen(s.fullscreen);
@@ -369,6 +379,10 @@ std::vector<Row> rows(Page p) {
                                     : "Everything runs at this pace, music included.",
                      [&s](int d) { cycle(s.speed, {50, 75, 100, 150, 200, 300}, d); }});
         r.push_back({"Frame rate counter", onoff(s.show_fps), "", [&s](int) { s.show_fps = !s.show_fps; }});
+        if (g_game.program_id == 0x0004000000125600ull)
+            r.push_back({"Unlock 60 FPS (MM3D)", onoff(s.unlock_fps),
+                         "Sets MM3D frame divisor to 1 (60 FPS) instead of 2 (30 FPS). Restart to revert to 30 FPS.",
+                         [&s](int) { s.unlock_fps = !s.unlock_fps; }});
         r.push_back({"Volume", s.volume ? std::to_string(s.volume) + "%" : "Muted", "", [&s](int d) {
                          s.volume = std::clamp(s.volume + d * 10, 0, 100);
                          audio::set_volume(s.volume / 100.0f);
@@ -867,7 +881,11 @@ bool handle_event(const SDL_Event &ev) {
     }
     // the mouse events iOS makes from fingers are left out (the finger events above are used), and on a Mac
     // trying the touch controls, where the mouse makes the finger events, the mouse's own
-    const bool mouse_finger = !TARGET_OS_IOS && touch::enabled();
+#if !TARGET_OS_IOS && !defined(__ANDROID__)
+    const bool mouse_finger = touch::enabled();
+#else
+    const bool mouse_finger = false;
+#endif
     if ((ev.type == SDL_EVENT_MOUSE_MOTION && (ev.motion.which == SDL_TOUCH_MOUSEID || mouse_finger)) ||
         ((ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN || ev.type == SDL_EVENT_MOUSE_BUTTON_UP) &&
          (ev.button.which == SDL_TOUCH_MOUSEID || mouse_finger)))

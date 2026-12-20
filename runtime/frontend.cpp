@@ -269,9 +269,9 @@ static int pip_finger_at(float wx, float wy);
 static void pip_finger_gesture(int mode, int phase, float x0, float y0, float x1, float y1);
 static std::atomic<bool> in_background;  // (iOS) the app is not on screen: nothing runs or draws
 
-#if TARGET_OS_IOS
+#if TARGET_OS_IOS || defined(__ANDROID__)
 // Leaving the screen: the menu opens, which pauses the game and saves the settings, so the player comes back to a
-// paused game; nothing is drawn meanwhile (iOS refuses GPU work from the background). SDL calls this on the main
+// paused game; nothing is drawn meanwhile (mobile OSes refuse GPU work from the background). SDL calls this on the main
 // thread while the main loop polls events.
 static bool SDLCALL app_events(void *, SDL_Event *ev) {
     if (ev->type == SDL_EVENT_WILL_ENTER_BACKGROUND) {
@@ -297,13 +297,19 @@ void frontend_init() {
         setenv("GPU_SCALE", "1", 0);
         kernel::det_set_hooks({det_vblank, hid_tick, kernel::dsp_tick});
     }
-    if (!TARGET_OS_IOS && touch::enabled()) SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "1");  // the mouse is a finger
-#if TARGET_OS_IOS
+#if !TARGET_OS_IOS && !defined(__ANDROID__)
+    if (touch::enabled()) SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "1");  // the mouse is a finger
+#endif
+#if defined(__ANDROID__)
+    SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
+#elif TARGET_OS_IOS
     SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight Portrait PortraitUpsideDown");
+#endif
+#if TARGET_OS_IOS
     SDL_SetHint(SDL_HINT_IOS_HIDE_HOME_INDICATOR, "2");  // dimmed; a swipe from the bottom edge needs two goes
 #endif
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) FATAL("SDL_Init: %s\n", SDL_GetError());
-#if TARGET_OS_IOS
+#if TARGET_OS_IOS || defined(__ANDROID__)
     SDL_AddEventWatch(app_events, nullptr);
 #endif
     {  // a gamepad already connected (its "added" event may have gone to the game list of a multi-game app)
@@ -319,7 +325,10 @@ void frontend_init() {
     gpu::init();
     present_on = gpu::present_device(&present_dev);
     window = SDL_CreateWindow(g_game.name.c_str(), layouts[layout].w * scale, layouts[layout].h * scale,
-                              SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | (TARGET_OS_IOS ? SDL_WINDOW_FULLSCREEN : 0) |
+                              SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY |
+#if TARGET_OS_IOS || defined(__ANDROID__)
+                                  SDL_WINDOW_FULLSCREEN |
+#endif
                                   (present_on ? SDL_WINDOW_VULKAN : 0));
     if (!window) FATAL("SDL_CreateWindow: %s\n", SDL_GetError());
     restore_geometry(window, g_settings.geom);
@@ -409,7 +418,7 @@ extern std::string g_start_game;  // main.cpp: (multi-game app) the game playing
     store_geometry(window2);
     settings_save();
     cloud_quit();  // (the save, if it changed, uploaded first)
-#if TARGET_OS_IOS
+#if TARGET_OS_IOS || defined(__ANDROID__)
     SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, g_game.title.c_str(), ios_message, window);
     _exit(0);
 #endif
@@ -489,7 +498,9 @@ static void cycle_scale() {
 static void set_filter(SDL_Texture *t, float out_w, int tex_w) {
     const float k = out_w / tex_w;
     const SDL_ScaleMode m = k >= 1 && std::fabs(k - std::round(k)) < 0.01f ? SDL_SCALEMODE_NEAREST
+#if SDL_VERSION_ATLEAST(3, 4, 0)
                             : k > 1                                       ? SDL_SCALEMODE_PIXELART
+#endif
                                                                           : SDL_SCALEMODE_LINEAR;
     SDL_ScaleMode cur;
     if (!SDL_GetTextureScaleMode(t, &cur) || cur != m) SDL_SetTextureScaleMode(t, m);
@@ -847,6 +858,7 @@ static void place_screens() {
     }
     const SDL_FRect area = screen_area(l);
     auto fit = [&](int screen) {
+        if (!screen && g_settings.fill_screen && !window2) return SDL_FRect{0, 0, (float)l.w, (float)l.h};
         const float sw = screen ? 320 : 400, k = std::min(area.w / sw, area.h / 240.0f);
         return SDL_FRect{area.x + (area.w - sw * k) / 2, area.y + (area.h - 240 * k) / 2, sw * k, 240 * k};
     };
@@ -1113,13 +1125,22 @@ static bool shot_due(u64 n) {
 
 static void present() {
     static u32 top[400 * 240], bottom[320 * 240];
-    // faster than the 3DS: draw at most every 12 ms (a display shows no more), except the frames being captured
+    // faster than the 3DS: draw at most every 8 ms (~120 Hz), except the frames being captured
     static auto last_drawn = steady_clock::now();
     const auto t = steady_clock::now();
-    if (g_settings.speed > 100 && t - last_drawn < milliseconds(12) && !shot_due(frame_count + 1)) {
+    if (g_settings.speed > 100 && t - last_drawn < milliseconds(8) && !shot_due(frame_count + 1)) {
         frame_count++;
         g_frame = frame_count;
         return;
+    }
+    // MM3D EUR Rev 1 (0004000000125600): unlock engine frame divisor (0x6a3a14: 2 -> 1) & swap limit (16 -> 8)
+    if (g_game.program_id == 0x0004000000125600ull) {
+        const u32 cur_div = r32(0x6a3a14u);
+        if (g_settings.unlock_fps) {
+            if (cur_div == 2) w32(0x6a3a14u, 1);
+            const u32 obj = r32(0x6a3a4cu);
+            if (obj >= 0x00100000u && obj < 0x10000000u && r32(obj + 0xc8u) == 16) w32(obj + 0xc8u, 8);
+        }
     }
     last_drawn = t;
     SDL_Texture *t_top = upload_screen(renderer, 0, hi_top, tex_top, top);
@@ -1397,6 +1418,12 @@ static void poll_input(u32 &buttons, s16 &cx, s16 &cy, bool &touch, u16 &tx, u16
     poll_input_devices(buttons, cx, cy, touch, tx, ty);
     float rsx, rsy;
     const u32 host = host_input(rsx, rsy);
+    if (touch::enabled()) {
+        float trsx = 0, trsy = 0;
+        touch::cstick(trsx, trsy);
+        if (std::fabs(trsx) > std::fabs(rsx)) rsx = trsx;
+        if (std::fabs(trsy) > std::fabs(rsy)) rsy = trsy;
+    }
     update_aim(rsx, rsy);
     if (freecam::update(rsx, rsy)) rsx = rsy = 0;  // (the right stick turns the camera: no pointer, no binds)
     constexpr float CSTICK_RADIUS = 0x7FF;
@@ -1897,7 +1924,12 @@ void frontend_run() {
             update_touch_layout();
             // (on iOS only with a hardware keyboard: the game's own keyboard is tapped on the touch screen, and the
             // system's on-screen one would cover the controls)
-            if (const bool want = profile::keyboard_active() && (!TARGET_OS_IOS || SDL_HasKeyboard()); want != typing) {
+#if TARGET_OS_IOS || defined(__ANDROID__)
+            const bool want = profile::keyboard_active() && SDL_HasKeyboard();
+#else
+            const bool want = profile::keyboard_active();
+#endif
+            if (want != typing) {
                 typing = !typing;
                 key_taps.clear();
                 if (typing) SDL_StartTextInput(window);

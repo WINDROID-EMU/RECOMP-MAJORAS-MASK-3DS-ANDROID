@@ -4,6 +4,9 @@
 
 #include <dlfcn.h>
 #include "platform.h"
+#ifdef __ANDROID__
+#include <android/log.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -38,6 +41,9 @@ void rt_log(const char *fmt, ...) {
     va_end(ap);
     fprintf(stderr, "%6llu %s", (unsigned long long)g_frame, msg);
     fflush(stderr);
+#ifdef __ANDROID__
+    __android_log_print(ANDROID_LOG_INFO, "3dsrecomp", "%6llu %s", (unsigned long long)g_frame, msg);
+#endif
     if (log_file) {
         fprintf(log_file, "%6llu %s", (unsigned long long)g_frame, msg);
         fflush(log_file);
@@ -64,6 +70,9 @@ void rt_fatal(const char *fmt, ...) {
         std::lock_guard<std::mutex> lk(log_mutex);
         fprintf(stderr, "FATAL: %s", msg);
         fflush(stderr);
+#ifdef __ANDROID__
+        __android_log_print(ANDROID_LOG_FATAL, "3dsrecomp", "FATAL: %s", msg);
+#endif
         if (log_file) {
             fprintf(log_file, "%6llu FATAL: %s", (unsigned long long)g_frame, msg);
             fflush(log_file);
@@ -197,7 +206,7 @@ static const GuestEntry *lazy_lookup(u32 addr) {
 }
 
 static bool lazy_compile(u32 addr) {
-#if defined(RECOMP_SOURCE_DIR) && !TARGET_OS_IOS && !defined(RECOMP_MODULES)  // (iOS has no compiler to run)
+#if defined(RECOMP_SOURCE_DIR) && !TARGET_OS_IOS && !defined(__ANDROID__) && !defined(RECOMP_MODULES)  // (mobile has no compiler to run)
     std::string root = RECOMP_SOURCE_DIR;
     std::string game = RECOMP_GAME;
     char gamedir[4096];

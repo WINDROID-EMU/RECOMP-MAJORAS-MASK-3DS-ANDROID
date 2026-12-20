@@ -24,7 +24,7 @@ layout(push_constant) uniform VsDraw {
     vec4 rt;    // w, h, depth scale, depth offset
     vec4 vp;    // viewport half width, half height, x, y
     vec4 clip;  // user clip plane
-    uvec4 flags;  // x: user clip plane enabled
+    uvec4 flags;  // x: user clip plane enabled, y: float bits of 3D FOV scale (0 = 1.0)
 } D;
 layout(location = 0) out vec4 v_color;
 layout(location = 1) out vec4 v_tc01;
@@ -37,7 +37,13 @@ float V(uint i, uint k) { return (i & 0x80000000u) != 0u ? cv[(i & 0x7fffffffu) 
 void main() {
     const uint vid = uint(gl_VertexIndex);
     const uint i = idx[vid];
-    const float x = V(i, 0u), y = V(i, 1u), z = V(i, 2u), w = V(i, 3u);
+    float x = V(i, 0u), y = V(i, 1u);
+    const float z = V(i, 2u), w = V(i, 3u);
+    if (D.flags.y != 0u && abs(w - 1.0) > 0.05) {
+        const float fs = uintBitsToFloat(D.flags.y);
+        x *= fs;
+        y *= fs;
+    }
     vec4 pos;
     float px, py;
     if (w > 0.0) {
@@ -84,7 +90,6 @@ void main() {
 // constant). P is the thread's parameter block; the helpers take the MSL ones' arguments. Multiplications are
 // precise: the CPU interpreter and Metal never fuse them into the additions that follow.
 static const char *const kVkVsCommonGLSL = R"(#version 450
-#extension GL_EXT_shader_8bit_storage : require
 layout(local_size_x = 64) in;
 #define float2 vec2
 #define float3 vec3
@@ -105,7 +110,8 @@ struct VsParams {
     uvec4 iu[4];
     uint b, nverts, out_base, first;
 };
-layout(std430, set = 0, binding = 0) readonly buffer VD { uint8_t vd[]; };
+layout(std430, set = 0, binding = 0) readonly buffer VD { uint vd[]; };
+uint vd_rd8(uint o) { return (vd[o >> 2] >> ((o & 3u) << 3)) & 255u; }
 layout(std430, set = 0, binding = 1) readonly buffer VI { uint vids[]; };
 layout(std430, set = 0, binding = 2) readonly buffer PSB { VsParams PS[]; };
 layout(std430, set = 0, binding = 3) writeonly buffer OV { float outv[]; };
@@ -120,7 +126,8 @@ struct VsFlow {
     int aL;
 };
 float vs_rdf(int a) {
-    return uintBitsToFloat(uint(vd[a]) | (uint(vd[a + 1]) << 8) | (uint(vd[a + 2]) << 16) | (uint(vd[a + 3]) << 24));
+    const uint u = uint(a);
+    return uintBitsToFloat(vd_rd8(u) | (vd_rd8(u + 1u) << 8) | (vd_rd8(u + 2u) << 16) | (vd_rd8(u + 3u) << 24));
 }
 vec4 vs_input_(uint r, uint vid) {
     const int a = P.reg_attr[r];
@@ -132,9 +139,9 @@ vec4 vs_input_(uint r, uint vid) {
     const int base = A.offset + int(A.stride * vid);
     for (uint c = 0u; c < A.elems; c++) {
         switch (A.fmt) {
-        case 0u: v[c] = float((int(uint(vd[base + int(c)])) << 24) >> 24); break;
-        case 1u: v[c] = float(uint(vd[base + int(c)])); break;
-        case 2u: v[c] = float((int(uint(vd[base + int(2u * c)]) | (uint(vd[base + int(2u * c) + 1]) << 8)) << 16) >> 16); break;
+        case 0u: v[c] = float((int(vd_rd8(uint(base + int(c)))) << 24) >> 24); break;
+        case 1u: v[c] = float(vd_rd8(uint(base + int(c)))); break;
+        case 2u: v[c] = float((int(vd_rd8(uint(base + int(2u * c))) | (vd_rd8(uint(base + int(2u * c) + 1)) << 8)) << 16) >> 16); break;
         default: v[c] = vs_rdf(base + int(4u * c)); break;
         }
     }
@@ -263,9 +270,12 @@ void main() {
 // bounds. Guest memory formats as gpu.cpp and transfer.cpp handle them: pixel formats 0 RGBA8, 1 RGB8, 2 RGB565,
 // 3 RGB5A1, 4 RGBA4; depth formats 0 D16, 2 D24, 3 D24S8; tiled images in 8x8 tiles, Morton order.
 static const char *const kVkKernelHead =
-    "#version 450\n#extension GL_EXT_shader_8bit_storage : require\n"
+    "#version 450\n"
     "layout(local_size_x = 16, local_size_y = 16) in;\n"
     "layout(push_constant) uniform PC { uvec4 p; uvec4 q; };\n" VK_GLSL_ROUND R"(
+#define G_RD8(B, o) ((B[(o) >> 2] >> (((o) & 3u) << 3)) & 255u)
+#define G_WR8(B, o, v) { const uint _wo = (o); const uint _wsh = (_wo & 3u) << 3; \
+    atomicAnd(B[_wo >> 2], ~(255u << _wsh)); atomicOr(B[_wo >> 2], ((v) & 255u) << _wsh); }
 uint g_bpp(uint f) { return f == 0u ? 4u : f == 1u ? 3u : 2u; }
 uint g_dbpp(uint f) { return f == 0u ? 2u : f == 2u ? 3u : 4u; }
 uint g_tiled(uint x, uint y, uint w, uint bpp) {
@@ -285,17 +295,17 @@ uvec4 g_decode_bytes(uint f, uint p0, uint p1, uint p2, uint p3) {
     default: return uvec4(c4to8(v >> 12), c4to8((v >> 8) & 15u), c4to8((v >> 4) & 15u), c4to8(v & 15u));
     }
 }
-// decode from / encode into a byte buffer (B: its array) at byte offset o
-#define G_DECODE(B, f, o) g_decode_bytes(f, uint(B[o]), uint(B[(o) + 1u]), \
-    g_bpp(f) > 2u ? uint(B[(o) + 2u]) : 0u, g_bpp(f) > 3u ? uint(B[(o) + 3u]) : 0u)
+// decode from / encode into a 32-bit-packed byte buffer (B: its uint array) at byte offset o
+#define G_DECODE(B, f, o) g_decode_bytes(f, G_RD8(B, o), G_RD8(B, (o) + 1u), \
+    g_bpp(f) > 2u ? G_RD8(B, (o) + 2u) : 0u, g_bpp(f) > 3u ? G_RD8(B, (o) + 3u) : 0u)
 #define G_ENCODE(B, f, c, o) { const uint ff = f; const uvec4 cc = c; const uint oo = o; \
-    if (ff == 0u) { B[oo] = uint8_t(cc.a); B[oo + 1u] = uint8_t(cc.b); B[oo + 2u] = uint8_t(cc.g); B[oo + 3u] = uint8_t(cc.r); } \
-    else if (ff == 1u) { B[oo] = uint8_t(cc.b); B[oo + 1u] = uint8_t(cc.g); B[oo + 2u] = uint8_t(cc.r); } \
+    if (ff == 0u) { G_WR8(B, oo, cc.a); G_WR8(B, oo + 1u, cc.b); G_WR8(B, oo + 2u, cc.g); G_WR8(B, oo + 3u, cc.r); } \
+    else if (ff == 1u) { G_WR8(B, oo, cc.b); G_WR8(B, oo + 1u, cc.g); G_WR8(B, oo + 2u, cc.r); } \
     else { uint v; \
         if (ff == 2u) v = ((cc.r >> 3) << 11) | ((cc.g >> 2) << 5) | (cc.b >> 3); \
         else if (ff == 3u) v = ((cc.r >> 3) << 11) | ((cc.g >> 3) << 6) | ((cc.b >> 3) << 1) | (cc.a >> 7); \
         else v = ((cc.r >> 4) << 12) | ((cc.g >> 4) << 8) | ((cc.b >> 4) << 4) | (cc.a >> 4); \
-        B[oo] = uint8_t(v & 255u); B[oo + 1u] = uint8_t((v >> 8) & 255u); } }
+        G_WR8(B, oo, v & 255u); G_WR8(B, oo + 1u, (v >> 8) & 255u); } }
 )";
 
 // upright display image: p = texture width, rows used, flip (bit 0) and black keyed out (bit 1), first row
@@ -320,7 +330,7 @@ void main() {
 // a colour target's GPU copy as guest memory (box-filtered to 1x): p = w, h (1x), scale, pixel format
 static const char *const kVkEncGLSL = R"(
 layout(set = 0, binding = 4, rgba8) uniform readonly image2D src;
-layout(std430, set = 0, binding = 0) buffer B0 { uint8_t dst[]; };
+layout(std430, set = 0, binding = 0) buffer B0 { uint dst[]; };
 void main() {
     const uvec2 gid = gl_GlobalInvocationID.xy;
     if (gid.x >= p.x || gid.y >= p.y) return;
@@ -335,7 +345,7 @@ void main() {
 
 // guest memory into a colour target's GPU copy (each pixel scale x scale times): p = w, h (1x), scale, pixel format
 static const char *const kVkDecGLSL = R"(
-layout(std430, set = 0, binding = 0) readonly buffer B0 { uint8_t src[]; };
+layout(std430, set = 0, binding = 0) readonly buffer B0 { uint src[]; };
 layout(set = 0, binding = 5, rgba8) uniform writeonly image2D dst;
 void main() {
     const uvec2 gid = gl_GlobalInvocationID.xy;
@@ -347,44 +357,44 @@ void main() {
 
 // guest depth / stencil memory as scaled rows of depth and stencil values: p = w, h (1x), scale, depth format
 static const char *const kVkDecDepthGLSL = R"(
-layout(std430, set = 0, binding = 0) readonly buffer B0 { uint8_t src[]; };
+layout(std430, set = 0, binding = 0) readonly buffer B0 { uint src[]; };
 layout(std430, set = 0, binding = 1) writeonly buffer B1 { float dz[]; };
-layout(std430, set = 0, binding = 2) writeonly buffer B2 { uint8_t dsn[]; };
+layout(std430, set = 0, binding = 2) buffer B2 { uint dsn[]; };
 void main() {
     const uvec2 gid = gl_GlobalInvocationID.xy;
     const uint W = p.x * p.z;
     if (gid.x >= W || gid.y >= p.y * p.z) return;
     const uint o = g_tiled(gid.x / p.z, gid.y / p.z, p.x, g_dbpp(p.w));
-    const uint z = p.w == 0u ? (uint(src[o]) | (uint(src[o + 1u]) << 8))
-                             : (uint(src[o]) | (uint(src[o + 1u]) << 8) | (uint(src[o + 2u]) << 16));
+    const uint z = p.w == 0u ? (G_RD8(src, o) | (G_RD8(src, o + 1u) << 8))
+                             : (G_RD8(src, o) | (G_RD8(src, o + 1u) << 8) | (G_RD8(src, o + 2u) << 16));
     dz[gid.y * W + gid.x] = float(z) * (p.w == 0u ? 1.0 / 65536.0 : 1.0 / 16777216.0);
-    dsn[gid.y * W + gid.x] = uint8_t(p.w == 3u ? uint(src[o + 3u]) : 0u);  // (no 8-bit arithmetic: shaderInt8)
+    G_WR8(dsn, gid.y * W + gid.x, p.w == 3u ? G_RD8(src, o + 3u) : 0u);
 }
 )";
 
 // scaled rows of depth and stencil values (the top-left sample of each pixel) as guest memory: p as k_dec_depth
 static const char *const kVkEncDepthGLSL = R"(
 layout(std430, set = 0, binding = 0) readonly buffer B0 { float dz[]; };
-layout(std430, set = 0, binding = 1) readonly buffer B1 { uint8_t dsn[]; };
-layout(std430, set = 0, binding = 2) buffer B2 { uint8_t dst[]; };
+layout(std430, set = 0, binding = 1) readonly buffer B1 { uint dsn[]; };
+layout(std430, set = 0, binding = 2) buffer B2 { uint dst[]; };
 void main() {
     const uvec2 gid = gl_GlobalInvocationID.xy;
     if (gid.x >= p.x || gid.y >= p.y) return;
     const uint i = gid.y * p.z * (p.x * p.z) + gid.x * p.z;
     const uint z = uint(dz[i] * (p.w == 0u ? 65536.0 : 16777216.0));
     const uint o = g_tiled(gid.x, gid.y, p.x, g_dbpp(p.w));
-    dst[o] = uint8_t(z & 255u);
-    dst[o + 1u] = uint8_t((z >> 8) & 255u);
-    if (p.w != 0u) dst[o + 2u] = uint8_t((z >> 16) & 255u);
-    if (p.w == 3u) dst[o + 3u] = dsn[i];
+    G_WR8(dst, o, z & 255u);
+    G_WR8(dst, o + 1u, (z >> 8) & 255u);
+    if (p.w != 0u) G_WR8(dst, o + 2u, (z >> 16) & 255u);
+    if (p.w == 3u) G_WR8(dst, o + 3u, G_RD8(dsn, i));
 }
 )";
 
 // a display transfer's conversion (transfer_convert in transfer.cpp) from a tiled image in guest format: p = input
 // width, output width and rows (after downscaling), flags; q.x = first input byte
 static const char *const kVkTconvGLSL = R"(
-layout(std430, set = 0, binding = 0) readonly buffer B0 { uint8_t src[]; };
-layout(std430, set = 0, binding = 1) buffer B1 { uint8_t dst[]; };
+layout(std430, set = 0, binding = 0) readonly buffer B0 { uint src[]; };
+layout(std430, set = 0, binding = 1) buffer B1 { uint dst[]; };
 void main() {
     const uvec2 gid = gl_GlobalInvocationID.xy;
     const uint out_w = p.y, out_h = p.z, flags = p.w;

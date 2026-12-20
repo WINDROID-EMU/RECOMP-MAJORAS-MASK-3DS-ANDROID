@@ -24,7 +24,7 @@ bool (*bottom_at)(float, float, int &, int &);
 int (*pip_at)(float, float);
 void (*pip_gesture)(int, int, float, float, float, float);
 
-enum Kind { NONE, PAD, BUTTON, MENU, SWAP, SCREEN, PIP_MOVE, PIP_SIZE, PIP_PINCH };
+enum Kind { NONE, PAD, PAD2, BUTTON, MENU, SWAP, SCREEN, PIP_MOVE, PIP_SIZE, PIP_PINCH };
 struct Control {
     Kind kind;
     uint32_t bit;       // BUTTON: the 3DS button
@@ -35,6 +35,7 @@ struct Control {
 std::vector<Control> controls;
 float unit;                  // a face button's diameter, in points
 float pad_x, pad_y, pad_r;   // the circle pad
+float pad2_x, pad2_y, pad2_r;  // the right analog stick (C-Stick / free camera)
 SDL_FRect area;              // what the screens get
 int laid_w, laid_h;          // the window size the controls were laid out for
 SDL_Rect laid_safe;
@@ -100,7 +101,7 @@ void lay_out() {
         controls.push_back({BUTTON, bit, label, {x - w / 2, y - h / 2, w, h}, false});
     };
     float lx, rx, cy, top, bottom;  // the pad's and A B X Y's middles; the shoulder and Start / Select rows
-    if (H > W) {  // the controls under the screens (which take the full width when they can)
+    if (H > W) {  // the controls under the screens (Azahar portrait layout)
         const float hc = std::clamp(sh - sw * 1.2f, 5.6f * u, sh * 0.5f), y0 = sy + sh - hc;
         area = {sx, sy, sw, sh - hc};
         lx = sx + std::max(2.0f * u, sw * 0.22f);
@@ -113,28 +114,70 @@ void lay_out() {
         if (swap_shown) circle(SWAP, 0, nullptr, mid + 0.6f * u, top, 0.8f * u);
         pill(BTN_SELECT, "SELECT", mid - 1.0f * u, bottom, 1.6f * u, 0.6f * u);
         pill(BTN_START, "START", mid + 1.0f * u, bottom, 1.6f * u, 0.6f * u);
-    } else {  // a column each side
-        lx = std::max(sx + 1.3f * u, 1.6f * u);
-        rx = std::min(sx + sw - 1.3f * u, W - 1.6f * u);
-        area = {lx + 1.3f * u, sy, rx - lx - 2.6f * u, sh};
-        cy = sy + sh * 0.6f;
-        top = sy + 0.6f * u;
-        bottom = sy + sh - 0.45f * u;
-        circle(MENU, 0, nullptr, lx, sy + 1.8f * u, 0.8f * u);
-        if (swap_shown) circle(SWAP, 0, nullptr, rx, sy + 1.8f * u, 0.8f * u);
-        pill(BTN_SELECT, "SELECT", lx, bottom, 1.6f * u, 0.6f * u);
-        pill(BTN_START, "START", rx, bottom, 1.6f * u, 0.6f * u);
+        pill(BTN_L, "L", lx, top, 2.2f * u, 0.85f * u);
+        pill(BTN_R, "R", rx, top, 2.2f * u, 0.85f * u);
+        pad_x = lx;
+        pad_y = cy;
+        pad_r = 1.25f * u;
+        circle(PAD, 0, nullptr, lx, cy, 2 * pad_r);
+        circle(BUTTON, BTN_A, "A", rx + u, cy, u);
+        circle(BUTTON, BTN_B, "B", rx, cy + u, u);
+        circle(BUTTON, BTN_X, "X", rx, cy - u, u);
+        circle(BUTTON, BTN_Y, "Y", rx - u, cy, u);
+    } else {
+        // Exact WindroidVirtualControllerView layout on 2400x1080 reference canvas
+        // (from RECOMP-ZELDA-3DS-ANDROID/ports/android/controls/.../WindroidVirtualControllerView.java)
+        constexpr float BW = 2400.0f, BH = 1080.0f;
+        const float scx = sw / BW, scy = sh / BH;
+        const float sf = std::min(scx, scy);
+        auto wx = [&](float x) { return sx + x * scx; };
+        auto wy = [&](float y) { return sy + y * scy; };
+
+        // Keep central screen area generous between the left and right clusters
+        area = {sx, sy, sw, sh};
+
+        // Triggers: LT (ZL) above LB (L) on left; RT (ZR) above RB (R) on right
+        const float trig_w = 260.0f * sf, trig_h = 110.0f * sf;
+        pill(BTN_ZL, "ZL", wx(280.0f), wy(140.0f), trig_w, trig_h);
+        pill(BTN_L, "L", wx(280.0f), wy(300.0f), trig_w, trig_h);
+        pill(BTN_ZR, "ZR", wx(2065.0f), wy(140.0f), trig_w, trig_h);
+        pill(BTN_R, "R", wx(2065.0f), wy(300.0f), trig_w, trig_h);
+
+        // Left analog (Circle Pad) @ (280, 840)
+        pad_x = wx(280.0f);
+        pad_y = wy(840.0f);
+        pad_r = 210.0f * sf;
+        circle(PAD, 0, nullptr, pad_x, pad_y, 2.0f * pad_r);
+
+        // Right analog (C-Stick / Free Camera) @ (1700, 500)
+        pad2_x = wx(1700.0f);
+        pad2_y = wy(500.0f);
+        pad2_r = 125.0f * sf;
+        circle(PAD2, 0, "C", pad2_x, pad2_y, 2.0f * pad2_r);
+
+        // D-Pad @ (640, 480)
+        const float dpx = wx(640.0f), dpy = wy(480.0f);
+        const float dd = 95.0f * sf, doff = 105.0f * sf;
+        circle(BUTTON, BTN_UP, "▲", dpx, dpy - doff, dd);
+        circle(BUTTON, BTN_DOWN, "▼", dpx, dpy + doff, dd);
+        circle(BUTTON, BTN_LEFT, "◀", dpx - doff, dpy, dd);
+        circle(BUTTON, BTN_RIGHT, "▶", dpx + doff, dpy, dd);
+
+        // Right face buttons: X (2065,560) | Y (1925,735) | B (2205,735) | A (2065,910)
+        const float fd = 155.0f * sf;
+        circle(BUTTON, BTN_X, "X", wx(2065.0f), wy(560.0f), fd);
+        circle(BUTTON, BTN_Y, "Y", wx(1925.0f), wy(735.0f), fd);
+        circle(BUTTON, BTN_B, "B", wx(2205.0f), wy(735.0f), fd);
+        circle(BUTTON, BTN_A, "A", wx(2065.0f), wy(910.0f), fd);
+
+        // SELECT (1120, 980) & START (1330, 980)
+        pill(BTN_SELECT, "SELECT", wx(1120.0f), wy(980.0f), 175.0f * sf, 76.0f * sf);
+        pill(BTN_START, "START", wx(1330.0f), wy(980.0f), 175.0f * sf, 76.0f * sf);
+
+        // Settings / Menu button (top-center) & optional Swap button
+        circle(MENU, 0, nullptr, sx + sw * 0.5f, sy + 64.0f * sf, 92.0f * sf);
+        if (swap_shown) circle(SWAP, 0, nullptr, sx + sw * 0.5f, sy + 172.0f * sf, 84.0f * sf);
     }
-    pill(BTN_L, "L", lx, top, 2.2f * u, 0.85f * u);
-    pill(BTN_R, "R", rx, top, 2.2f * u, 0.85f * u);
-    pad_x = lx;
-    pad_y = cy;
-    pad_r = 1.25f * u;
-    circle(PAD, 0, nullptr, lx, cy, 2 * pad_r);
-    circle(BUTTON, BTN_A, "A", rx + u, cy, u);
-    circle(BUTTON, BTN_B, "B", rx, cy + u, u);
-    circle(BUTTON, BTN_X, "X", rx, cy - u, u);
-    circle(BUTTON, BTN_Y, "Y", rx - u, cy, u);
 }
 
 // the control a finger going down at a point takes (-1: none), allowing a little slack around each
@@ -142,7 +185,8 @@ int hit(float x, float y) {
     int best = -1;
     float best_d = 0;
     for (int i = 0; i < (int)controls.size(); i++) {
-        const float d = distance(controls[i], x, y), slack = controls[i].kind == PAD ? 0.5f * unit : 0.2f * unit;
+        const float d = distance(controls[i], x, y),
+                    slack = (controls[i].kind == PAD || controls[i].kind == PAD2) ? 0.5f * unit : 0.2f * unit;
         if (d < slack && (best < 0 || d < best_d)) {
             best = i;
             best_d = d;
@@ -162,16 +206,21 @@ uint32_t buttons_under(const Finger &f) {
     return bits;
 }
 
-// the circle pad's position for a finger, -1..1 on each axis (y down)
-void pad_vector(const Finger &f, float &vx, float &vy) {
-    vx = (f.x - pad_x) / (pad_r * 0.8f);
-    vy = (f.y - pad_y) / (pad_r * 0.8f);
+// an analog stick's position for a finger, -1..1 on each axis (y down)
+void pad_vector_at(const Finger &f, float px, float py, float pr, float &vx, float &vy) {
+    if (pr <= 0) {
+        vx = vy = 0;
+        return;
+    }
+    vx = (f.x - px) / (pr * 0.8f);
+    vy = (f.y - py) / (pr * 0.8f);
     const float len = std::hypot(vx, vy);
     if (len > 1) {
         vx /= len;
         vy /= len;
     }
 }
+void pad_vector(const Finger &f, float &vx, float &vy) { pad_vector_at(f, pad_x, pad_y, pad_r, vx, vy); }
 
 // ---- drawing (window pixels)
 std::map<std::string, text::Texture> labels;
@@ -228,8 +277,12 @@ void stroke(const SDL_FRect &r, float rad, float t, SDL_FColor c) {
 }  // namespace
 
 bool enabled() {
-    static const bool on = TARGET_OS_IOS || getenv("RECOMP_TOUCH");
+#if TARGET_OS_IOS || defined(__ANDROID__)
+    return true;
+#else
+    static const bool on = getenv("RECOMP_TOUCH") != nullptr;
     return on;
+#endif
 }
 
 void init(SDL_Window *window, SDL_Renderer *renderer) {
@@ -355,6 +408,19 @@ void poll(uint32_t &buttons, int16_t &cx, int16_t &cy, bool &touched, uint16_t &
     }
 }
 
+void cstick(float &rsx, float &rsy) {
+    rsx = rsy = 0;
+    for (const auto &[id, f] : fingers)
+        if (f.kind == PAD2) {
+            float vx, vy;
+            pad_vector_at(f, pad2_x, pad2_y, pad2_r, vx, vy);
+            if (std::hypot(vx, vy) > 0.12f) {
+                rsx = vx;
+                rsy = -vy;  // up positive
+            }
+        }
+}
+
 void draw() {
     if (hidden) return;
     lay_out();
@@ -365,24 +431,37 @@ void draw() {
     SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
     const float d = SDL_GetWindowPixelDensity(win), u = unit * d, line = std::max(1.0f, 0.045f * u);
     uint32_t held = 0;
-    const Finger *pad_finger = nullptr;
+    const Finger *pad_finger = nullptr, *pad2_finger = nullptr;
     for (const auto &[id, f] : fingers) {
         if (f.kind == BUTTON) held |= f.bits;
         if (f.kind == PAD) pad_finger = &f;
+        if (f.kind == PAD2) pad2_finger = &f;
     }
     const SDL_FColor edge{1, 1, 1, 0.42f}, face{1, 1, 1, 0.1f}, lit{1, 1, 1, 0.42f};
     for (const Control &c : controls) {
         const SDL_FRect r{c.r.x * d, c.r.y * d, c.r.w * d, c.r.h * d};
         const float rad = c.round ? r.w / 2 : r.h / 2;
-        if (c.kind == PAD) {  // the base, and the knob where the finger holds it
+        if (c.kind == PAD || c.kind == PAD2) {  // the base, and the knob where the finger holds it
+            const bool right = c.kind == PAD2;
+            const Finger *pf = right ? pad2_finger : pad_finger;
             fill(r, rad, {1, 1, 1, 0.06f});
             stroke(r, rad, line, edge);
             float vx = 0, vy = 0;
-            if (pad_finger) pad_vector(*pad_finger, vx, vy);
-            const float kr = 0.55f * u, travel = r.w / 2 - kr;
+            if (pf) {
+                if (right) pad_vector_at(*pf, pad2_x, pad2_y, pad2_r, vx, vy);
+                else pad_vector(*pf, vx, vy);
+            }
+            const float kr = (right ? 0.36f : 0.55f) * u, travel = r.w / 2 - kr;
             const SDL_FRect k{r.x + r.w / 2 + vx * travel - kr, r.y + r.h / 2 + vy * travel - kr, 2 * kr, 2 * kr};
-            fill(k, kr, {1, 1, 1, pad_finger ? 0.45f : 0.22f});
+            fill(k, kr, {1, 1, 1, pf ? 0.45f : 0.22f});
             stroke(k, kr, line, edge);
+            if (right && c.label) {
+                const text::Texture &t = label(c.label, std::round(0.32f * u));
+                SDL_SetTextureAlphaModFloat(t.tex, 0.85f);
+                const float kmx = k.x + k.w / 2, kmy = k.y + k.h / 2;
+                const SDL_FRect at{std::round(kmx - t.w / 2.0f), std::round(kmy - t.h / 2.0f), (float)t.w, (float)t.h};
+                SDL_RenderTexture(ren, t.tex, nullptr, &at);
+            }
             continue;
         }
         const bool on = (c.kind == BUTTON && (held & c.bit)) ||

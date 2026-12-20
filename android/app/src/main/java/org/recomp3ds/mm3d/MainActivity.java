@@ -1,0 +1,133 @@
+package org.recomp3ds.mm3d;
+
+import android.content.SharedPreferences;
+import android.os.Bundle;
+import android.system.Os;
+import android.util.Log;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import org.libsdl.app.SDLActivity;
+
+public class MainActivity extends SDLActivity {
+    private static final String TAG = "turnip_loader";
+
+    private static void copyFile(File src, File dst) throws Exception {
+        try (InputStream in = new FileInputStream(src);
+             OutputStream out = new FileOutputStream(dst)) {
+            byte[] buf = new byte[64 * 1024];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+        }
+    }
+
+    private void prepareTurnipEnv() {
+        try {
+            String nativeLibDir = getApplicationInfo().nativeLibraryDir;
+            if (!nativeLibDir.endsWith("/")) nativeLibDir += "/";
+            Os.setenv("RECOMP_NATIVE_LIB_DIR", nativeLibDir, true);
+
+            File internalDrivers = new File(getFilesDir(), "drivers");
+            if (!internalDrivers.exists()) internalDrivers.mkdirs();
+
+            File internalTmp = new File(getFilesDir(), "turnip_tmp");
+            if (!internalTmp.exists()) internalTmp.mkdirs();
+            Os.setenv("RECOMP_TURNIP_TMP", internalTmp.getAbsolutePath() + "/", true);
+
+            SharedPreferences prefs = getSharedPreferences(LauncherActivity.PREFS_NAME, MODE_PRIVATE);
+            if (prefs.getBoolean(LauncherActivity.KEY_DRIVER_DISABLED, false)) {
+                Os.unsetenv("RECOMP_TURNIP_DIR");
+                Os.unsetenv("RECOMP_TURNIP_LIB");
+                Log.i(TAG, "Custom Turnip driver disabled by user; using system Vulkan");
+                return;
+            }
+
+            // Stage any custom Turnip .so from externalFilesDir/drivers/ into internal files/drivers/
+            // (Android forbids dlopen() directly from /sdcard).
+            File extBase = getExternalFilesDir(null);
+            if (extBase != null) {
+                File extDrivers = new File(extBase, "drivers");
+                File[] extFiles = extDrivers.listFiles();
+                if (extFiles != null) {
+                    for (File f : extFiles) {
+                        if (f.isFile() && f.getName().endsWith(".so")) {
+                            File dst = new File(internalDrivers, f.getName());
+                            if (!dst.exists() || dst.length() != f.length() || f.lastModified() > dst.lastModified()) {
+                                copyFile(f, dst);
+                                dst.setReadable(true, true);
+                                dst.setExecutable(true, true);
+                                Log.i(TAG, "Staged Turnip driver: " + dst.getAbsolutePath());
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Prefer the driver manually selected in LauncherActivity
+            String selectedLib = prefs.getString(LauncherActivity.KEY_DRIVER_LIB, "");
+            File chosen = null;
+            if (!selectedLib.isEmpty()) {
+                File cand = new File(internalDrivers, selectedLib);
+                if (cand.isFile()) chosen = cand;
+            }
+            if (chosen == null) {
+                File[] staged = internalDrivers.listFiles();
+                if (staged != null) {
+                    for (File f : staged) {
+                        if (f.isFile() && f.getName().endsWith(".so")) {
+                            chosen = f;
+                            if (f.getName().contains("freedreno") || f.getName().contains("turnip")) break;
+                        }
+                    }
+                }
+            }
+            if (chosen != null) {
+                String dirPath = internalDrivers.getAbsolutePath() + "/";
+                Os.setenv("RECOMP_TURNIP_DIR", dirPath, true);
+                Os.setenv("RECOMP_TURNIP_LIB", chosen.getName(), true);
+                Log.i(TAG, "Selected Turnip driver: " + dirPath + chosen.getName());
+            }
+        } catch (Throwable t) {
+            Log.e(TAG, "Failed preparing Turnip driver env", t);
+        }
+    }
+
+    private void applyImmersiveFullscreen() {
+        getWindow().getDecorView().setSystemUiVisibility(
+            android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                | android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                | android.view.View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                | android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                | android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                | android.view.View.SYSTEM_UI_FLAG_FULLSCREEN);
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            getWindow().getAttributes().layoutInDisplayCutoutMode =
+                android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        }
+    }
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        LauncherActivity.extractBundledShaders(this);
+        prepareTurnipEnv();
+        super.onCreate(savedInstanceState);
+        setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+        applyImmersiveFullscreen();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) applyImmersiveFullscreen();
+    }
+
+    @Override
+    protected String[] getLibraries() {
+        return new String[] {
+            "SDL3",
+            "main"
+        };
+    }
+}

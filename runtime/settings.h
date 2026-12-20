@@ -12,12 +12,17 @@ struct Settings {
     int scale = 0;          // internal resolution: 0 auto (from the window), 1-4
     int msaa = 4;           // samples per pixel: 1 (off), 2, 4, 8 (applies at launch)
     int aniso = 16;         // max anisotropy: 1 (off), 2, 4, 8, 16 (applies at launch)
-    int layout = TARGET_OS_IOS ? 6 : 0;  // the layout table in frontend.cpp (0 stacked, 1 top screen only, ... 6 touch)
+#if TARGET_OS_IOS || defined(__ANDROID__)
+    int layout = 6;  // the layout table in frontend.cpp (0 stacked, 1 top screen only, ... 6 touch)
+#else
+    int layout = 0;  // the layout table in frontend.cpp (0 stacked, 1 top screen only, ... 6 touch)
+#endif
     bool fullscreen = false;
     bool split = false;        // separate windows: the top screen in the main one, the bottom screen in a second
     bool fullscreen2 = false;  // the bottom screen's window
     int geom[4] = {}, geom2[4] = {};  // window positions and sizes (x, y, w, h; w 0: not saved yet)
     int speed = 100;        // game speed in percent of the 3DS's (VBlank and audio clocks)
+    bool unlock_fps = true; // MM3D: unlock frame divisor (0x6a3a14: 2 -> 1) and swap limit (16 -> 8) for 60 FPS
     int volume = 100;       // percent
     bool show_fps = false;  // frame rate counter in the corner
     int aim_speed = 100;    // percent: aiming with the right stick and the mouse (games with an "aim" profile)
@@ -25,7 +30,13 @@ struct Settings {
     bool auto_backup = true;  // copy the save into backups/ at each launch (the last 5 are kept)
     bool forgive_unsaved = true;  // clear the profile's "unsaved" marks at launch (no scolding after a crash)
     // single-screen layouts
+#if TARGET_OS_IOS || defined(__ANDROID__)
+    int pip = 0;              // off by default on mobile: clean single-screen play (use SWAP to open the bottom screen)
+    bool fill_screen = true;  // stretch top screen edge-to-edge (no black side borders)
+#else
     int pip = 1;              // the other screen in a corner: 0 off, 1 while it changes, 2 always
+    bool fill_screen = false;
+#endif
     int pip_corner = 0;       // 0 top right, 1 top left, 2 bottom right, 3 bottom left
     int pip_x = -1, pip_y = -1;  // where it was dragged: its top left in thousandths of the window (-1: the corner)
     int pip_size = 38;        // its height in percent of the window's
@@ -35,6 +46,7 @@ struct Settings {
     bool stack_items = true;   // stacks in the pockets, for games whose profile has them (runtime/stacks.cpp)
     bool free_camera = true;       // the right stick turns the camera, for games whose profile has it (freecam.cpp)
     bool camera_invert_y = false;  // ...pushed up, it looks down
+    int fov = 100;                 // field of view scale in percent (70..140; 100 = game default)
 };
 
 extern Settings g_settings;

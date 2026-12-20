@@ -1,0 +1,208 @@
+name: Android APK Build & Release
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - 'v*'
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release tag to create/update (default: latest)'
+        required: false
+        default: 'latest'
+      enable_vulkan:
+        description: 'Enable Vulkan/Turnip backend'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ANDROID_COMPILE_SDK: '35'
+  ANDROID_BUILD_TOOLS: '35.0.0'
+  ANDROID_NDK_VERSION: '27.2.12479018'
+  GRADLE_VERSION: '8.9'
+  GAMECODE_ARCHIVE: 'build-android-arm64/libmm3d_gamecode_arm64.a'
+  APK_OUTPUT: 'android/app/build/outputs/apk/debug/app-debug.apk'
+
+jobs:
+  build-android:
+    name: Build Android APK (arm64-v8a)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android platform, build-tools, and NDK
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager \
+            "platforms;android-${ANDROID_COMPILE_SDK}" \
+            "build-tools;${ANDROID_BUILD_TOOLS}" \
+            "ndk;${ANDROID_NDK_VERSION}"
+          echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/${ANDROID_NDK_VERSION}" >> "${GITHUB_ENV}"
+          echo "ANDROID_NDK_ROOT=${ANDROID_HOME}/ndk/${ANDROID_NDK_VERSION}" >> "${GITHUB_ENV}"
+
+      - name: Set up Gradle ${{ env.GRADLE_VERSION }}
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: ${{ env.GRADLE_VERSION }}
+
+      - name: Cache external C/C++ dependencies
+        id: cache-ext
+        uses: actions/cache@v4
+        with:
+          path: |
+            external/SDL
+            external/freetype
+            external/harfbuzz
+            external/volk
+            external/libadrenotools
+          key: android-ext-sdl3.2.8-ft2.13.3-hb10.1.0-volk-adreno-v1
+
+      - name: Fetch external dependencies
+        if: steps.cache-ext.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p external
+          clone_if_missing() {
+            local name="$1" url="$2" ref="$3" extra="${4:-}"
+            if [[ ! -d "external/${name}" ]]; then
+              git clone --depth 1 --branch "${ref}" ${extra} "${url}" "external/${name}"
+            fi
+          }
+          clone_if_missing SDL            https://github.com/libsdl-org/SDL.git        release-3.2.8
+          clone_if_missing freetype       https://github.com/freetype/freetype.git     VER-2-13-3
+          clone_if_missing harfbuzz       https://github.com/harfbuzz/harfbuzz.git     10.1.0
+          clone_if_missing volk           https://github.com/zeux/volk.git             master
+          clone_if_missing libadrenotools https://github.com/bylaws/libadrenotools.git master "--recursive"
+          git -C external/libadrenotools submodule update --init --recursive
+
+      - name: Cache NDK shaderc_combined (arm64-v8a)
+        id: cache-shaderc
+        uses: actions/cache@v4
+        with:
+          path: external/shaderc-android
+          key: android-shaderc-ndk-${{ env.ANDROID_NDK_VERSION }}-arm64-v8a-v1
+
+      - name: Build libshaderc_combined.a for arm64-v8a
+        if: steps.cache-shaderc.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p external/shaderc-android
+          cat > external/shaderc-android/Application.mk <<'EOF'
+          APP_ABI := arm64-v8a
+          APP_PLATFORM := android-30
+          APP_STL := c++_shared
+          EOF
+          "${ANDROID_NDK_HOME}/ndk-build" \
+            -C "${ANDROID_NDK_HOME}/sources/third_party/shaderc" \
+            NDK_PROJECT_PATH="${PWD}/external/shaderc-android" \
+            NDK_OUT="${PWD}/external/shaderc-android/obj" \
+            NDK_LIBS_OUT="${PWD}/external/shaderc-android/libs" \
+            APP_BUILD_SCRIPT="${ANDROID_NDK_HOME}/sources/third_party/shaderc/Android.mk" \
+            NDK_APPLICATION_MK="${PWD}/external/shaderc-android/Application.mk" \
+            -j"$(nproc)" \
+            libshaderc_combined
+          ls -lh external/shaderc-android/obj/local/arm64-v8a/libshaderc_combined.a
+
+      - name: Ensure gamecode archive is available
+        env:
+          GAMECODE_URL: ${{ secrets.GAMECODE_URL }}
+        run: |
+          if [[ -f "${GAMECODE_ARCHIVE}" ]]; then
+            echo "[ok] Found prebuilt gamecode in repo: ${GAMECODE_ARCHIVE}"
+            ls -lh "${GAMECODE_ARCHIVE}"
+            exit 0
+          fi
+          if ls generated/mm3d/*.c >/dev/null 2>&1; then
+            echo "[ok] Found generated/mm3d/*.c; CMake will compile gamecode from source."
+            exit 0
+          fi
+          if [[ -n "${GAMECODE_URL}" ]]; then
+            echo "[info] Downloading gamecode archive from GAMECODE_URL secret..."
+            mkdir -p "$(dirname "${GAMECODE_ARCHIVE}")"
+            curl -fSL "${GAMECODE_URL}" -o "${GAMECODE_ARCHIVE}"
+            ls -lh "${GAMECODE_ARCHIVE}"
+            exit 0
+          fi
+          echo "::error::Missing ${GAMECODE_ARCHIVE} and generated/mm3d/*.c (and GAMECODE_URL secret is not set)."
+          exit 1
+
+      - name: Build Android APK
+        run: |
+          ENABLE_VULKAN="ON"
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" && "${{ inputs.enable_vulkan }}" == "false" ]]; then
+            ENABLE_VULKAN="OFF"
+          fi
+          echo "[info] Building :app:assembleDebug with RECOMP_VULKAN=${ENABLE_VULKAN}"
+          cd android
+          gradle :app:assembleDebug "-PRECOMP_VULKAN=${ENABLE_VULKAN}" --no-daemon
+
+      - name: Prepare release APK
+        id: apk
+        run: |
+          if [[ ! -f "${APK_OUTPUT}" ]]; then
+            echo "::error::APK not found at ${APK_OUTPUT}"
+            exit 1
+          fi
+          mkdir -p dist
+          SHORT_SHA="${GITHUB_SHA::7}"
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            NAME="mm3d-android-arm64-${TAG}.apk"
+          elif [[ "${{ github.event_name }}" == "workflow_dispatch" && -n "${{ inputs.release_tag }}" ]]; then
+            TAG="${{ inputs.release_tag }}"
+            NAME="mm3d-android-arm64-debug.apk"
+          else
+            TAG="latest"
+            NAME="mm3d-android-arm64-debug.apk"
+          fi
+          cp "${APK_OUTPUT}" "dist/${NAME}"
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+          echo "name=${NAME}" >> "${GITHUB_OUTPUT}"
+          echo "sha=${SHORT_SHA}" >> "${GITHUB_OUTPUT}"
+          ls -lh "dist/${NAME}"
+
+      - name: Upload APK workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mm3d-android-arm64-apk
+          path: dist/*.apk
+          retention-days: 30
+
+      - name: Create or update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.apk.outputs.tag }}
+          name: "MM3D Recomp Android (${{ steps.apk.outputs.tag }})"
+          body: |
+            Automated Android (`arm64-v8a`, Vulkan/Turnip) build from commit `${{ steps.apk.outputs.sha }}`.
+
+            - **File:** `${{ steps.apk.outputs.name }}`
+            - **Backend:** Vulkan (`volk` + `libadrenotools` + `shaderc`)
+            - **Requirements:** Android 11+ (`arm64-v8a`)
+          files: dist/*.apk
+          prerelease: false
+          make_latest: "true"

@@ -3,7 +3,9 @@
 
 #include <SDL3/SDL.h>
 #include <dirent.h>
+#if !defined(__ANDROID__)
 #include <execinfo.h>
+#endif
 #include <semaphore.h>
 #include <signal.h>
 #include <ucontext.h>
@@ -26,15 +28,25 @@
 namespace platform {
 
 std::string exe_path() {
+#ifdef __ANDROID__
+    return "";
+#else
     char buf[PATH_MAX];
     const ssize_t n = readlink("/proc/self/exe", buf, sizeof buf - 1);
     return n > 0 ? std::string(buf, (size_t)n) : "";
+#endif
 }
 
 std::string app_data_dir() {
+#ifdef __ANDROID__
+    if (const char *p = SDL_GetAndroidInternalStoragePath(); p && *p) return p;
+    if (const char *p = SDL_GetAndroidExternalStoragePath(); p && *p) return p;
+    return ".";
+#else
     if (const char *x = getenv("XDG_DATA_HOME"); x && *x == '/') return std::string(x) + "/3dsrecomp";
     const char *home = getenv("HOME");
     return std::string(home ? home : ".") + "/.local/share/3dsrecomp";
+#endif
 }
 
 const char *module_suffix() { return ".so"; }
@@ -42,7 +54,11 @@ const char *module_suffix() { return ".so"; }
 void open_folder(const std::string &path) { SDL_OpenURL(("file://" + path).c_str()); }
 
 std::string device_name() {
+#ifdef HOST_NAME_MAX
     char name[HOST_NAME_MAX + 1] = {};
+#else
+    char name[256] = {};
+#endif
     if (gethostname(name, sizeof name - 1) != 0 || !name[0]) return "Linux";
     return name;
 }
@@ -110,11 +126,13 @@ int sample_sig() { return SIGRTMAX - 2; }
 
 void sample_handler(int, siginfo_t *, void *ctx) {
     const int saved = errno;
-    void *frames[95];
     int n = 0;
     sample_buf[n++] = fault_pc(ctx);
+#if !defined(__ANDROID__)
+    void *frames[95];
     const int k = backtrace(frames, 95);
     for (int i = 0; i < k; i++) sample_buf[n++] = (uint64_t)frames[i];
+#endif
     sample_n = n;
     sem_post(&sample_done);
     errno = saved;
@@ -123,8 +141,10 @@ void sample_handler(int, siginfo_t *, void *ctx) {
 void sample_init() {
     static std::once_flag once;
     std::call_once(once, [] {
+#if !defined(__ANDROID__)
         void *warm[2];
         backtrace(warm, 2);  // (the first call loads the unwinder: not in a signal handler)
+#endif
         sem_init(&sample_done, 0, 0);
         struct sigaction sa {};
         sa.sa_sigaction = sample_handler;

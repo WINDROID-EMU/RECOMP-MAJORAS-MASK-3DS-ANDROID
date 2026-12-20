@@ -13,3 +13,6 @@ shots/
 games/*/vsprograms.bin
 external/
 pgo/
+*.3ds
+*.cci
+*.cia

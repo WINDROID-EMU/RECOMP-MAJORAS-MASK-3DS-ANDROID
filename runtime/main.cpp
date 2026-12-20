@@ -14,8 +14,8 @@
 #include <sys/stat.h>
 
 #include "platform.h"
-#if TARGET_OS_IOS
-#include <SDL3/SDL_main.h>  // UIKit owns the process: SDL starts the app and calls main() from it
+#if TARGET_OS_IOS || defined(__ANDROID__)
+#include <SDL3/SDL_main.h>  // UIKit / Android owns the process: SDL starts the app and calls main() from it
 #endif
 
 #include <algorithm>
@@ -86,6 +86,16 @@ int main(int argc, char **argv) {
     // inside an app bundle: game files in Contents/Resources/game (macOS), game/ next to the executable (iOS) or
     // resources/game next to it (tools/bundle_linux.sh) (games/<name>/ for a multi-game app, with the code in
     // Frameworks/, or lib/ on Linux), saves in platform::app_data_dir() (the app's own container on iOS)
+#ifdef __ANDROID__
+    bundle = true;
+    g_save_base = platform::app_data_dir();
+    if (const char *ext = SDL_GetAndroidExternalStoragePath(); ext && *ext &&
+        std::filesystem::exists(std::filesystem::path(ext) / "game" / "exheader.bin")) {
+        dir = (std::filesystem::path(ext) / "game").string();
+    } else {
+        dir = (std::filesystem::path(g_save_base) / "game").string();
+    }
+#else
     if (const std::string exe = platform::exe_path(); !exe.empty()) {
         const auto exe_dir = std::filesystem::path(exe).parent_path();
         const auto res = TARGET_OS_IOS ? exe_dir : TARGET_OS_OSX ? exe_dir.parent_path() / "Resources" : exe_dir / "resources";
@@ -108,6 +118,7 @@ int main(int argc, char **argv) {
         }
 #endif
     }
+#endif
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         if (a == "-v") g_verbose = 1;

@@ -46,6 +46,7 @@ void settings_load() {
     geom("window", s.geom);
     geom("window2", s.geom2);
     num("speed", s.speed);
+    num("unlock_fps", s.unlock_fps);
     num("volume", s.volume);
     num("show_fps", s.show_fps);
     num("aim_speed", s.aim_speed);
@@ -53,6 +54,7 @@ void settings_load() {
     num("auto_backup", s.auto_backup);
     num("forgive_unsaved", s.forgive_unsaved);
     num("pip", s.pip);
+    num("fill_screen", s.fill_screen);
     num("pip_corner", s.pip_corner);
     num("pip_x", s.pip_x);
     num("pip_y", s.pip_y);
@@ -63,11 +65,13 @@ void settings_load() {
     num("item_stacks", s.stack_items);  // (a new key: on by default, whatever "stack_items" said)
     num("free_camera", s.free_camera);
     num("camera_invert_y", s.camera_invert_y);
+    num("fov", s.fov);
     s.scale = std::clamp(s.scale, 0, 4);
     s.layout = std::max(s.layout, 0);  // (the frontend clamps it to its layouts)
     s.speed = std::clamp(s.speed, 25, 400);
     s.volume = std::clamp(s.volume, 0, 100);
     s.aim_speed = std::clamp(s.aim_speed, 25, 400);
+    s.fov = std::clamp(s.fov, 70, 140);
     s.pip = std::clamp(s.pip, 0, 2);
     s.pip_corner = std::clamp(s.pip_corner, 0, 3);
     s.pip_size = std::clamp(s.pip_size, 15, 80);
@@ -84,13 +88,13 @@ void settings_save() {
       << "scale=" << s.scale << "\nmsaa=" << s.msaa << "\naniso=" << s.aniso << "\nlayout=" << s.layout
       << "\nfullscreen=" << s.fullscreen << "\nsplit=" << s.split << "\nfullscreen2=" << s.fullscreen2
       << "\nwindow=" << s.geom[0] << ',' << s.geom[1] << ',' << s.geom[2] << ',' << s.geom[3]
-      << "\nwindow2=" << s.geom2[0] << ',' << s.geom2[1] << ',' << s.geom2[2] << ',' << s.geom2[3] << "\nspeed=" << s.speed << "\nvolume=" << s.volume
+      << "\nwindow2=" << s.geom2[0] << ',' << s.geom2[1] << ',' << s.geom2[2] << ',' << s.geom2[3] << "\nspeed=" << s.speed << "\nunlock_fps=" << s.unlock_fps << "\nvolume=" << s.volume
       << "\nshow_fps=" << s.show_fps << "\nclock_offset=" << s.clock_offset << "\nauto_backup=" << s.auto_backup
       << "\nforgive_unsaved=" << s.forgive_unsaved
-      << "\npip=" << s.pip << "\npip_corner=" << s.pip_corner << "\npip_x=" << s.pip_x << "\npip_y=" << s.pip_y
+      << "\npip=" << s.pip << "\nfill_screen=" << s.fill_screen << "\npip_corner=" << s.pip_corner << "\npip_x=" << s.pip_x << "\npip_y=" << s.pip_y
       << "\npip_size=" << s.pip_size << "\nauto_focus=" << s.auto_focus << "\nhud=" << s.hud
       << "\ntex_filter=" << s.tex_filter << "\nitem_stacks=" << s.stack_items << "\naim_speed=" << s.aim_speed
-      << "\nfree_camera=" << s.free_camera << "\ncamera_invert_y=" << s.camera_invert_y << "\n";
+      << "\nfree_camera=" << s.free_camera << "\ncamera_invert_y=" << s.camera_invert_y << "\nfov=" << s.fov << "\n";
 }
 
 // ---- saves

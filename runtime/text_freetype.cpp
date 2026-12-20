@@ -3,7 +3,9 @@
 // (Japanese names, symbols). Images match text.mm's: the line's ascent and descent plus a pixel of margin.
 #include "text.h"
 
+#if !defined(__ANDROID__)
 #include <fontconfig/fontconfig.h>
+#endif
 #include <ft2build.h>
 #include FT_FREETYPE_H
 #include FT_GLYPH_H
@@ -38,9 +40,13 @@ struct Face {
 struct Fonts {
     FT_Library lib = nullptr;
     std::unique_ptr<Face> regular, bold;
+#if !defined(__ANDROID__)
     FcFontSet *fallback = nullptr;                    // after the regular one, in Fontconfig's order
     std::map<int, std::unique_ptr<Face>> fallbacks;   // (opened when a character needs one)
     std::map<int, FcCharSet *> charsets;
+#else
+    std::vector<std::unique_ptr<Face>> fallbacks;
+#endif
 };
 
 std::mutex mx;
@@ -55,6 +61,7 @@ std::unique_ptr<Face> open_face(const char *file, int index) {
     return f;
 }
 
+#if !defined(__ANDROID__)
 std::unique_ptr<Face> match(const char *pattern) {
     FcPattern *p = FcNameParse((const FcChar8 *)pattern);
     FcConfigSubstitute(nullptr, p, FcMatchPattern);
@@ -72,10 +79,34 @@ std::unique_ptr<Face> match(const char *pattern) {
     FcPatternDestroy(p);
     return f;
 }
+#endif
 
 Fonts *get_fonts() {
     if (fonts) return fonts->regular ? fonts : nullptr;
     fonts = new Fonts;
+#ifdef __ANDROID__
+    if (FT_Init_FreeType(&fonts->lib)) {
+        LOG("text: no FreeType, overlays have no text\n");
+        return nullptr;
+    }
+    for (const char *p : {"/system/fonts/Roboto-Regular.ttf", "/system/fonts/DroidSans.ttf"}) {
+        if ((fonts->regular = open_face(p, 0))) break;
+    }
+    for (const char *p : {"/system/fonts/Roboto-Bold.ttf", "/system/fonts/DroidSans-Bold.ttf",
+                          "/system/fonts/Roboto-Regular.ttf", "/system/fonts/DroidSans.ttf"}) {
+        if ((fonts->bold = open_face(p, 0))) break;
+    }
+    if (!fonts->regular) {
+        LOG("text: no system font found, overlays have no text\n");
+        return nullptr;
+    }
+    for (const char *p : {"/system/fonts/NotoSansCJK-Regular.ttc", "/system/fonts/DroidSansFallback.ttf",
+                          "/system/fonts/NotoSansSymbols-Regular-Subsetted.ttf"}) {
+        if (auto f = open_face(p, 0)) fonts->fallbacks.push_back(std::move(f));
+    }
+    LOG("text: %s %s\n", fonts->regular->ft->family_name, fonts->regular->ft->style_name);
+    return fonts;
+#else
     if (FT_Init_FreeType(&fonts->lib) || !FcInit()) {
         LOG("text: no FreeType or Fontconfig, overlays have no text\n");
         return nullptr;
@@ -95,11 +126,17 @@ Fonts *get_fonts() {
     FcPatternDestroy(p);
     LOG("text: %s %s\n", fonts->regular->ft->family_name, fonts->regular->ft->style_name);
     return fonts;
+#endif
 }
 
 // the face that has the character: the line's own, else the first fallback that does (null: none)
 Face *face_for(Face *own, uint32_t cp) {
     if (FT_Get_Char_Index(own->ft, cp) || cp < 0x20) return own;
+#ifdef __ANDROID__
+    for (auto &f : fonts->fallbacks) {
+        if (FT_Get_Char_Index(f->ft, cp)) return f.get();
+    }
+#else
     FcFontSet *fs = fonts->fallback;
     for (int i = 0; fs && i < fs->nfont && i < 64; i++) {
         FcCharSet *cs = nullptr;
@@ -121,6 +158,7 @@ Face *face_for(Face *own, uint32_t cp) {
         }
         return f.get();
     }
+#endif
     return own;  // (its "missing" box)
 }
 

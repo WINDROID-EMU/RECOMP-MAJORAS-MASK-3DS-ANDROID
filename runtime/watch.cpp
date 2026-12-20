@@ -11,7 +11,9 @@
 // Elsewhere (macOS), the page is protected entirely and the fault addresses are sampled: watch_report() prints
 // which host functions touched the 16 KiB page, as a histogram, at the end of the run or before a fatal error.
 #include <dlfcn.h>
+#if !defined(__ANDROID__)
 #include <execinfo.h>
+#endif
 #include <signal.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -74,7 +76,11 @@ void segv(int sig, siginfo_t *si, void *ctx) {
         if (i < kRecords) {
             Record &r = records[i];
             r.pc = platform::fault_pc(ctx);
+#if !defined(__ANDROID__)
             r.nbt = backtrace(r.bt, 6);
+#else
+            r.nbt = 0;
+#endif
             r.before = read_watched();
             const kernel::Thread *t = kernel::current_thread();
             r.thread = t ? t->id : 0;
@@ -125,8 +131,10 @@ void watch_arm(u32 ga, u32 bytes) {
     watch_hi = watch_lo + std::max<u32>(bytes, 1);
     watch_page = (u8 *)((uintptr_t)watch_lo & ~(kPage - 1));
     if ((uintptr_t)(watch_hi - 1) >= (uintptr_t)watch_page + kPage) watch_hi = watch_page + kPage;  // (one page)
+#if !defined(__ANDROID__)
     void *warm[2];
     backtrace(warm, 2);  // (loads what backtrace() needs before a signal handler calls it)
+#endif
     precise = platform::can_single_step();
     struct sigaction sa {};
     sa.sa_sigaction = segv;

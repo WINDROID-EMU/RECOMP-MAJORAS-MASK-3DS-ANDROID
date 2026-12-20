@@ -12,15 +12,37 @@
 //   recorded so far (retire()).
 // - Unified memory: what the CPU writes for the GPU (vertices, uniforms, LUTs, uploads) goes through host-visible
 //   chunks (arena()), what the CPU reads back through host-cached buffers.
+#ifdef RECOMP_USE_VOLK
+#ifndef VK_NO_PROTOTYPES
+#define VK_NO_PROTOTYPES
+#endif
+#include <volk.h>
+#else
 #include <vulkan/vulkan.h>
+#endif
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Weverything"
 #define VMA_IMPLEMENTATION
+#ifdef RECOMP_USE_VOLK
+#define VMA_STATIC_VULKAN_FUNCTIONS 0
+#define VMA_DYNAMIC_VULKAN_FUNCTIONS 1
+#else
 #define VMA_STATIC_VULKAN_FUNCTIONS 1
 #define VMA_DYNAMIC_VULKAN_FUNCTIONS 0
+#endif
+#include "../settings.h"
 #include "vma/vk_mem_alloc.h"
 #pragma clang diagnostic pop
+
+#if defined(RECOMP_USE_VOLK) && defined(__ANDROID__)
+#if __has_include("turnip_loader.h")
+#include "turnip_loader.h"
+#else
+bool turnip_load_vulkan(const char *driver_dir, const char *driver_lib_name, const char *tmp_lib_dir, void **out_handle,
+                        void **out_vkGetInstanceProcAddr);
+#endif
+#endif
 
 #include <shaderc/shaderc.h>
 
@@ -446,7 +468,43 @@ constexpr VkImageUsageFlags kTexUsage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_US
                                         VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
 
 // ---------------------------------------------------------------- shaders
+std::string spv_cache_path(const std::string &src, shaderc_shader_kind kind) {
+    if (g_save_base.empty()) return {};
+    static constexpr u64 kFnvOffset = 14695981039346656037ULL;
+    static constexpr u64 kFnvPrime = 1099511628211ULL;
+    auto mix_bytes = [](u64 h, const void *data, size_t len) {
+        const u8 *p = static_cast<const u8 *>(data);
+        for (size_t i = 0; i < len; ++i) {
+            h ^= p[i];
+            h *= kFnvPrime;
+        }
+        return h;
+    };
+    static constexpr const char kTargetEnv[] = "vulkan1.3";
+    const u32 kind_u32 = static_cast<u32>(kind);
+    u64 h = kFnvOffset;
+    h = mix_bytes(h, kTargetEnv, sizeof(kTargetEnv) - 1);
+    h = mix_bytes(h, &kind_u32, sizeof(kind_u32));
+    h = mix_bytes(h, src.data(), src.size());
+    char file[32];
+    snprintf(file, sizeof(file), "%016llx.spv", (unsigned long long)h);
+    return g_save_base + "/shadercache/spv/" + file;
+}
+
 std::vector<u32> compile_glsl(const std::string &src, shaderc_shader_kind kind, const char *name) {
+    const std::string cache_path = spv_cache_path(src, kind);
+    if (!cache_path.empty()) {
+        std::error_code ec;
+        const auto sz = std::filesystem::file_size(cache_path, ec);
+        if (!ec && sz > 0 && (sz % 4) == 0) {
+            if (FILE *f = fopen(cache_path.c_str(), "rb")) {
+                std::vector<u32> cached(static_cast<size_t>(sz / 4));
+                const size_t got = fread(cached.data(), 1, static_cast<size_t>(sz), f);
+                fclose(f);
+                if (got == static_cast<size_t>(sz)) return cached;
+            }
+        }
+    }
     thread_local shaderc_compiler_t sc = shaderc_compiler_initialize();
     thread_local shaderc_compile_options_t opt = [] {
         shaderc_compile_options_t o = shaderc_compile_options_initialize();
@@ -457,12 +515,34 @@ std::vector<u32> compile_glsl(const std::string &src, shaderc_shader_kind kind, 
     std::vector<u32> spv;
     if (shaderc_result_get_compilation_status(r) == shaderc_compilation_status_success) {
         const size_t n = shaderc_result_get_length(r);
-        spv.resize(n / 4);
-        memcpy(spv.data(), shaderc_result_get_bytes(r), n);
+        if (n > 0 && (n % 4) == 0) {
+            spv.resize(n / 4);
+            memcpy(spv.data(), shaderc_result_get_bytes(r), n);
+        }
     } else {
         LOG("gpu vulkan: %s does not compile:\n%s\n%s\n", name, shaderc_result_get_error_message(r), src.c_str());
     }
     shaderc_result_release(r);
+    if (!spv.empty() && !cache_path.empty()) {
+        std::error_code ec;
+        std::filesystem::create_directories(g_save_base + "/shadercache/spv", ec);
+        if (!ec) {
+            static std::atomic<u64> tmp_seq{0};
+            const std::string tmp =
+                cache_path + "." + std::to_string(tmp_seq.fetch_add(1, std::memory_order_relaxed)) + ".tmp";
+            if (FILE *f = fopen(tmp.c_str(), "wb")) {
+                const size_t bytes = spv.size() * 4;
+                const size_t written = fwrite(spv.data(), 1, bytes, f);
+                fclose(f);
+                if (written == bytes) {
+                    std::filesystem::rename(tmp, cache_path, ec);
+                    if (ec) std::filesystem::remove(tmp, ec);
+                } else {
+                    std::filesystem::remove(tmp, ec);
+                }
+            }
+        }
+    }
     return spv;
 }
 VkShaderModule make_module(const std::vector<u32> &spv) {
@@ -1881,7 +1961,30 @@ VkPipeline make_kernel(const char *src, const char *name, VkPipelineLayout layou
     return p;
 }
 
+#if defined(RECOMP_USE_VOLK) && defined(__ANDROID__)
+void *vk_lib_handle = nullptr;
+#endif
 bool init_device() {
+#ifdef RECOMP_USE_VOLK
+#ifdef __ANDROID__
+    if (!vk_lib_handle) {
+        const char *driver_dir = getenv("RECOMP_TURNIP_DIR");
+        const char *driver_lib = getenv("RECOMP_TURNIP_LIB");
+        const char *tmp_dir = getenv("RECOMP_TURNIP_TMP");
+        void *vk_gipa = nullptr;
+        if (!turnip_load_vulkan(driver_dir, driver_lib, tmp_dir, &vk_lib_handle, &vk_gipa) || !vk_gipa) {
+            LOG("gpu vulkan: turnip_load_vulkan failed, using the software renderer\n");
+            return false;
+        }
+        volkInitializeCustom((PFN_vkGetInstanceProcAddr)vk_gipa);
+    }
+#else
+    if (volkInitialize() != VK_SUCCESS) {
+        LOG("gpu vulkan: volkInitialize failed, using the software renderer\n");
+        return false;
+    }
+#endif
+#endif
     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     app.pApplicationName = "3dsrecomp";
     app.apiVersion = VK_API_VERSION_1_3;
@@ -1903,11 +2006,17 @@ bool init_device() {
     vkEnumerateInstanceExtensionProperties(nullptr, &ni, iep.data());
     VkInstanceCreateInfo ici{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     // the window system's surface extensions (set_present_extensions), for presenting on this device
+#if defined(RECOMP_USE_VOLK) && defined(__ANDROID__)
+    // Avoid calling SDL_Vulkan_* / present_extensions() when loading Turnip via libadrenotools
+    // so SDL doesn't mix /system/lib64/libvulkan.so with Turnip's isolated linker namespace.
+    bool present_inst = false;
+#else
     bool present_inst = !present_extensions().empty() && !getenv("GPU_PRESENT_CPU");
     for (const std::string &e : present_extensions()) present_inst = present_inst && has_ext(iep, e.c_str());
     if (present_inst)
         for (const std::string &e : present_extensions())
             if (std::find_if(iexts.begin(), iexts.end(), [&](const char *x) { return e == x; }) == iexts.end()) iexts.push_back(e.c_str());
+#endif
     if (has_ext(iep, VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME)) {  // (MoltenVK)
         iexts.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
         ici.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
@@ -1921,6 +2030,9 @@ bool init_device() {
         LOG("gpu vulkan: no Vulkan instance, using the software renderer\n");
         return false;
     }
+#ifdef RECOMP_USE_VOLK
+    volkLoadInstance(inst);
+#endif
     if (validate) {
         auto mk = (PFN_vkCreateDebugUtilsMessengerEXT)vkGetInstanceProcAddr(inst, "vkCreateDebugUtilsMessengerEXT");
         VkDebugUtilsMessengerCreateInfoEXT mi{VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT};
@@ -1987,23 +2099,35 @@ bool init_device() {
     if (has_stencil_export) dexts.push_back(VK_EXT_SHADER_STENCIL_EXPORT_EXTENSION_NAME);
     if (has_ext(dep, "VK_KHR_portability_subset")) dexts.push_back("VK_KHR_portability_subset");
     // features
+#ifdef VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME
     VkPhysicalDeviceDynamicRenderingLocalReadFeaturesKHR lrf{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_LOCAL_READ_FEATURES_KHR};
+#endif
     VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
     VkPhysicalDeviceVulkan12Features f12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
     VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
     f2.pNext = &f12;
     f12.pNext = &f13;
+#ifdef VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME
     const bool lr_ext = has_ext(dep, VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME);
     if (lr_ext) f13.pNext = &lrf;
+#else
+    const bool lr_ext = false;
+#endif
     vkGetPhysicalDeviceFeatures2(phys, &f2);
-    if (!f13.dynamicRendering || !f13.synchronization2 || !f12.timelineSemaphore || !f12.storageBuffer8BitAccess ||
+    if (!f13.dynamicRendering || !f13.synchronization2 || !f12.timelineSemaphore ||
         !f2.features.depthClamp || !f2.features.shaderClipDistance) {
-        LOG("gpu vulkan: %s lacks features this backend needs, using the software renderer\n", props.deviceName);
+        LOG("gpu vulkan: %s lacks features (dr=%u s2=%u tl=%u sb8=%u dc=%u cd=%u), using the software renderer\n",
+            props.deviceName, f13.dynamicRendering, f13.synchronization2, f12.timelineSemaphore,
+            f12.storageBuffer8BitAccess, f2.features.depthClamp, f2.features.shaderClipDistance);
         return false;
     }
     has_logic_op = f2.features.logicOp && !disabled("logic_op");
+#ifdef VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME
     has_local_read = lr_ext && lrf.dynamicRenderingLocalRead && !disabled("local_read");
     VkPhysicalDeviceDynamicRenderingLocalReadFeaturesKHR elr{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_LOCAL_READ_FEATURES_KHR};
+#else
+    has_local_read = false;
+#endif
     VkPhysicalDeviceVulkan13Features e13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
     VkPhysicalDeviceVulkan12Features e12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
     VkPhysicalDeviceFeatures2 e2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
@@ -2014,7 +2138,7 @@ bool init_device() {
     e13.maintenance4 = f13.maintenance4;
     e13.shaderDemoteToHelperInvocation = f13.shaderDemoteToHelperInvocation;  // (glslang compiles discard to it for 1.3)
     e12.timelineSemaphore = VK_TRUE;
-    e12.storageBuffer8BitAccess = VK_TRUE;
+    e12.storageBuffer8BitAccess = f12.storageBuffer8BitAccess;
     e12.uniformAndStorageBuffer8BitAccess = f12.uniformAndStorageBuffer8BitAccess;
     e12.hostQueryReset = f12.hostQueryReset;
     e2.features.depthClamp = VK_TRUE;
@@ -2023,13 +2147,24 @@ bool init_device() {
     e2.features.samplerAnisotropy = f2.features.samplerAnisotropy;
     e2.features.shaderStorageImageMultisample = f2.features.shaderStorageImageMultisample;
     e2.features.sampleRateShading = f2.features.sampleRateShading;
+#ifdef VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME
     if (has_local_read) {
         dexts.push_back(VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME);
         elr.dynamicRenderingLocalRead = VK_TRUE;
         e13.pNext = &elr;
     }
-    // a second queue for SDL's renderer when presenting on this device
+#endif
+    // A second queue is reserved for SDL's renderer when presenting on this device.
+    // On single-queue drivers (notably Turnip on Adreno 6xx, where qf[qfam].queueCount == 1),
+    // present_ok safely stays false and presentation falls back to CPU readback without crashing
+    // until explicit single-queue sharing is implemented.
     present_ok = present_inst && qf[qfam].queueCount >= 2 && has_ext(dep, VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+#ifdef __ANDROID__
+    if (present_inst && qf[qfam].queueCount < 2)
+        LOG("gpu vulkan: queue family %u exposes only %u queue(s) (e.g. Adreno 6xx / Turnip); "
+            "falling back to CPU readback presentation\n",
+            qfam, qf[qfam].queueCount);
+#endif
     if (present_ok) dexts.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
     const float prio[2] = {1.0f, 1.0f};
     VkDeviceQueueCreateInfo qci{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
@@ -2046,6 +2181,9 @@ bool init_device() {
         LOG("gpu vulkan: cannot create a device on %s, using the software renderer\n", props.deviceName);
         return false;
     }
+#ifdef RECOMP_USE_VOLK
+    volkLoadDevice(dev);
+#endif
     vkGetDeviceQueue(dev, qfam, present_ok ? 1 : 0, &queue);
     if (present_ok) vkGetDeviceQueue(dev, qfam, 0, &sdl_queue);
     vkPushDescriptors = (PFN_vkCmdPushDescriptorSetKHR)vkGetDeviceProcAddr(dev, "vkCmdPushDescriptorSetKHR");
@@ -2061,6 +2199,12 @@ bool init_device() {
     vi.device = dev;
     vi.instance = inst;
     vi.vulkanApiVersion = VK_API_VERSION_1_3;
+#ifdef RECOMP_USE_VOLK
+    VmaVulkanFunctions vma_funcs{};
+    vma_funcs.vkGetInstanceProcAddr = vkGetInstanceProcAddr;
+    vma_funcs.vkGetDeviceProcAddr = vkGetDeviceProcAddr;
+    vi.pVulkanFunctions = &vma_funcs;
+#endif
     VK_CHECK(vmaCreateAllocator(&vi, &vma));
     VkSemaphoreTypeCreateInfo st{VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
     st.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
@@ -2303,14 +2447,37 @@ void vk_note_gpu_output(u32 paddr, u32 size) {
 namespace {
 // the kernel of a vertex program blob: specialized for its uniforms when the program allows, else generic
 VkPipeline build_vs_pipeline(const VsBlob &v) {
+    const double t0 = now_ms();
     ShaderProgram *p = shader_decode(v.code.data(), v.code_size, v.swz.data());
+    const u64 ph = shader_program_hash(p);
     std::string src = v.spec ? shader_glsl_spec(p, v.entry, v.sp.b, v.sp.iu) : std::string();
+    const bool used_spec = !src.empty();
     if (src.empty()) src = shader_glsl(p, v.entry);
     shader_free(p);
     if (src.empty()) return VK_NULL_HANDLE;  // (not translatable: the CPU shades it)
     if (dump_shaders) LOG("gpu vulkan: vertex kernel:\n%s\n", src.c_str());
-    VkShaderModule m = make_module(compile_glsl(std::string(kVkVsCommonGLSL) + src, shaderc_compute_shader, "vertex kernel"));
-    if (!m) return VK_NULL_HANDLE;
+    LOG("gpu vulkan: vs %016llx e%u spec=%d: shaderc start (%zu bytes)\n",
+        (unsigned long long)ph, v.entry, used_spec ? 1 : 0, src.size());
+    const auto spv = compile_glsl(std::string(kVkVsCommonGLSL) + src, shaderc_compute_shader, "vertex kernel");
+    const double t1 = now_ms();
+#ifdef __ANDROID__
+    // Turnip/NIR on Adreno 6xx can hang forever inside vkCreateComputePipelines on huge unspecialized (spec=0)
+    // vertex kernels (~49k SPIR-V words), pinning vk-vertex-progs at 200% CPU. Let the CPU shade those few draws
+    // while keeping all small specialized (spec=1) kernels on the GPU.
+    if (!used_spec && spv.size() > 20000) {
+        LOG("gpu vulkan: vs %016llx e%u spec=0 skipped on Android (%zu spv words > 20000)\n",
+            (unsigned long long)ph, v.entry, spv.size());
+        return VK_NULL_HANDLE;
+    }
+#endif
+    VkShaderModule m = make_module(spv);
+    if (!m) {
+        LOG("gpu vulkan: vs %016llx e%u spec=%d: shaderc failed (%.1f ms)\n",
+            (unsigned long long)ph, v.entry, used_spec ? 1 : 0, t1 - t0);
+        return VK_NULL_HANDLE;
+    }
+    LOG("gpu vulkan: vs %016llx e%u spec=%d: vkCreateComputePipelines start (shaderc %.1f ms, %zu spv words)\n",
+        (unsigned long long)ph, v.entry, used_spec ? 1 : 0, t1 - t0, spv.size());
     VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
     ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
     ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
@@ -2319,6 +2486,9 @@ VkPipeline build_vs_pipeline(const VsBlob &v) {
     ci.layout = v_layout;
     VkPipeline ps = VK_NULL_HANDLE;
     if (vkCreateComputePipelines(dev, pcache, 1, &ci, nullptr, &ps) != VK_SUCCESS) ps = VK_NULL_HANDLE;
+    const double t2 = now_ms();
+    LOG("gpu vulkan: vs %016llx e%u spec=%d: done (total %.1f ms, driver %.1f ms, ok=%d)\n",
+        (unsigned long long)ph, v.entry, used_spec ? 1 : 0, t2 - t0, t2 - t1, ps ? 1 : 0);
     vkDestroyShaderModule(dev, m, nullptr);
     return ps;
 }
@@ -2781,10 +2951,13 @@ void vk_flush(const RTConfig &rt, const MBatch &mb) {
         const float bcf[4] = {(bc & 255) / 255.0f, ((bc >> 8) & 255) / 255.0f, ((bc >> 16) & 255) / 255.0f, (bc >> 24) / 255.0f};
         vkCmdSetBlendConstants(cb, bcf);
         vkCmdSetScissor(cb, 0, 1, &pr.sc);
+        const float fov_scale = (g_settings.fov != 100) ? (100.0f / (float)g_settings.fov) : 0.0f;
+        u32 fov_bits = 0;
+        memcpy(&fov_bits, &fov_scale, sizeof fov_bits);
         const VsDraw vd = {{(float)rt.w, (float)rt.h, ds.depth_scale, ds.depth_offset},
                            {ds.vp_hw, ds.vp_hh, ds.vp_x, ds.vp_y},
                            {ds.clip[0], ds.clip[1], ds.clip[2], ds.clip[3]},
-                           {(u32)ds.clip_enable, 0, 0, 0}};
+                           {(u32)ds.clip_enable, fov_bits, 0, 0}};
         vkCmdPushConstants(cb, g_layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof vd, &vd);
         // the draw's resources
         VkWriteDescriptorSet w[18];

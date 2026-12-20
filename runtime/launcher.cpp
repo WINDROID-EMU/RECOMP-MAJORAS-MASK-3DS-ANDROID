@@ -62,12 +62,17 @@ std::vector<std::string> wrap(const std::string &s, float px, float w) {
 }  // namespace
 
 int launcher_choose(const std::vector<LauncherGame> &games, int selected) {
-#if TARGET_OS_IOS
+#if defined(__ANDROID__)
+    SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
+#elif TARGET_OS_IOS
     SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight Portrait PortraitUpsideDown");
 #endif
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) FATAL("SDL_Init: %s\n", SDL_GetError());
-    SDL_Window *win = SDL_CreateWindow("Games", 760, 540, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY |
-                                                              (TARGET_OS_IOS ? SDL_WINDOW_FULLSCREEN : 0));
+    SDL_Window *win = SDL_CreateWindow("Games", 760, 540, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY
+#if TARGET_OS_IOS || defined(__ANDROID__)
+                                                              | SDL_WINDOW_FULLSCREEN
+#endif
+                                       );
     if (!win) FATAL("SDL_CreateWindow: %s\n", SDL_GetError());
     ren = SDL_CreateRenderer(win, nullptr);
     SDL_SetRenderVSync(ren, 1);
@@ -77,7 +82,11 @@ int launcher_choose(const std::vector<LauncherGame> &games, int selected) {
         if (g.icon.size() == 48 * 48) {
             t = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STATIC, 48, 48);
             SDL_UpdateTexture(t, nullptr, g.icon.data(), 48 * 4);
+#if SDL_VERSION_ATLEAST(3, 4, 0)
             SDL_SetTextureScaleMode(t, SDL_SCALEMODE_PIXELART);
+#else
+            SDL_SetTextureScaleMode(t, SDL_SCALEMODE_LINEAR);
+#endif
         }
         icons.push_back(t);
     }
