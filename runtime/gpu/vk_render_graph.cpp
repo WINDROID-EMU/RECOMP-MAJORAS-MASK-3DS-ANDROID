@@ -15,11 +15,109 @@
 
 namespace gpu {
 
-// ---------------------------------------------------------------- RenderGraph
+// ============================================================================
+// PassBuilder
+// ============================================================================
+
+PassBuilder::PassBuilder(RenderGraph &graph, std::string name)
+    : graph_(graph) {
+    pass_.name = std::move(name);
+}
+
+PassBuilder::~PassBuilder() = default;
+
+PassBuilder &PassBuilder::color_attachment(ResourceId tex, RgLoadOp load,
+                                           RgStoreOp store, u32 clear_color) {
+    pass_.color.texture = tex;
+    pass_.color.load_op = load;
+    pass_.color.store_op = store;
+    pass_.color.clear_color = clear_color;
+    return *this;
+}
+
+PassBuilder &PassBuilder::depth_stencil_attachment(ResourceId tex,
+                                                   RgLoadOp depth_load,
+                                                   RgLoadOp stencil_load,
+                                                   RgStoreOp depth_store,
+                                                   RgStoreOp stencil_store,
+                                                   float clear_depth,
+                                                   u32 clear_stencil) {
+    RgDepthStencilAttachment dsa;
+    dsa.texture = tex;
+    dsa.depth_load_op = depth_load;
+    dsa.stencil_load_op = stencil_load;
+    dsa.depth_store_op = depth_store;
+    dsa.stencil_store_op = stencil_store;
+    dsa.clear_depth = clear_depth;
+    dsa.clear_stencil = clear_stencil;
+    pass_.depth_stencil = dsa;
+    return *this;
+}
+
+PassBuilder &PassBuilder::extent(u32 w, u32 h, VkSampleCountFlagBits samples) {
+    pass_.width = w;
+    pass_.height = h;
+    pass_.samples = samples;
+    return *this;
+}
+
+PassBuilder &PassBuilder::draw(const DrawState *ds, u32 first_index,
+                               u32 index_count, u32 base_vertex,
+                               const u32 scissor[4]) {
+    RgDrawSegment seg;
+    seg.ds = ds;
+    seg.first_index = first_index;
+    seg.index_count = index_count;
+    seg.base_vertex = base_vertex;
+    if (scissor) {
+        seg.scissor[0] = scissor[0];
+        seg.scissor[1] = scissor[1];
+        seg.scissor[2] = scissor[2];
+        seg.scissor[3] = scissor[3];
+    }
+    pass_.draws.push_back(std::move(seg));
+    return *this;
+}
+
+PassBuilder &PassBuilder::sampled_texture(ResourceId tex) {
+    pass_.sampled_textures.push_back(tex);
+    return *this;
+}
+
+PassBuilder &PassBuilder::input_attachment(ResourceId tex) {
+    pass_.input_attachments.push_back(tex);
+    return *this;
+}
+
+PassBuilder &PassBuilder::uniform_buffer(ResourceId buf) {
+    pass_.uniform_buffers.push_back(buf);
+    return *this;
+}
+
+PassBuilder &PassBuilder::vertex_compute(bool enable) {
+    pass_.has_vertex_compute = enable;
+    return *this;
+}
+
+PassBuilder &PassBuilder::compute_input(ResourceId buf) {
+    pass_.compute_inputs.push_back(buf);
+    return *this;
+}
+
+PassId PassBuilder::build() {
+    if (built_) return pass_.id;
+    built_ = true;
+    pass_.id = graph_.add_pass(pass_);
+    return pass_.id;
+}
+
+// ============================================================================
+// RenderGraph
+// ============================================================================
+
 RenderGraph::RenderGraph() = default;
 
 RenderGraph::~RenderGraph() {
-    // Limpeza básica (device não é dono, não destrói VkDevice).
     for (auto &res : resources_) {
         if (res.view != VK_NULL_HANDLE) {
             vkDestroyImageView(device_, res.view, nullptr);
@@ -38,126 +136,166 @@ RenderGraph::~RenderGraph() {
     }
 }
 
-void RenderGraph::add_resource(const std::string &name, const ResourceDesc &desc) {
-    if (resource_index_.count(name)) return;  // já existe
-    PhysicalResource res;
-    res.desc = desc;
-    res.external = desc.external;
-    unsigned idx = static_cast<unsigned>(resources_.size());
-    resources_.push_back(std::move(res));
-    resource_index_[name] = idx;
-}
-
-RenderPassNode &RenderGraph::add_pass(const std::string &name, VkQueueFlagBits queue) {
-    if (pass_index_.count(name)) {
-        // Passe existente: retorna referência (não duplica).
-        return passes_[pass_index_[name]];
-    }
-    RenderPassNode node;
-    node.name = name;
-    node.queue = queue;
-    unsigned idx = static_cast<unsigned>(passes_.size());
-    passes_.push_back(std::move(node));
-    pass_index_[name] = idx;
-    return passes_[idx];
-}
-
-void RenderGraph::set_backbuffer(const std::string &resource_name) {
-    backbuffer_resource_ = resource_name;
-}
-
-void RenderGraph::bake() {
-    build_dependencies();
-    build_physical_passes();
-    build_render_pass_info();
-}
-
-void RenderGraph::setup_frame(VkImageView swapchain_image_view,
-                              VkImageView swapchain_depth_view) {
-    // Vincula o swapchain ao recurso de backbuffer (aliasing).
-    if (!backbuffer_resource_.empty()) {
-        auto it = resource_index_.find(backbuffer_resource_);
-        if (it != resource_index_.end()) {
-            auto &res = resources_[it->second];
-            if (res.view != VK_NULL_HANDLE) {
-                vkDestroyImageView(device_, res.view, nullptr);
-                res.view = VK_NULL_HANDLE;
-            }
-            res.view = swapchain_image_view;
+ResourceId RenderGraph::create_or_find_resource(const RgResource &desc) {
+    // Tenta reusa recurso existente com mesmo guest_addr e versão compatível.
+    for (size_t i = 0; i < resources_.size(); ++i) {
+        const auto &r = resources_[i];
+        if (!r.desc.external && r.desc.guest_addr == desc.guest_addr &&
+            r.desc.guest_w == desc.guest_w && r.desc.guest_h == desc.guest_h &&
+            r.desc.guest_fmt == desc.guest_fmt && !r.desc.is_transient) {
+            return static_cast<ResourceId>(i);
         }
     }
-    (void)swapchain_depth_view;
+    PhysicalResource res;
+    res.desc = desc;
+    res.external = false;
+    resources_.push_back(std::move(res));
+    return static_cast<ResourceId>(resources_.size() - 1);
 }
 
-void RenderGraph::record(VkCommandBuffer cmd) {
+ResourceId RenderGraph::import_external(VkImage image, VkImageView view,
+                                        const RgResource &desc) {
+    PhysicalResource res;
+    res.desc = desc;
+    res.external = true;
+    res.image = image;
+    res.view = view;
+    resources_.push_back(std::move(res));
+    return static_cast<ResourceId>(resources_.size() - 1);
+}
+
+ResourceId RenderGraph::import_external_buffer(VkBuffer buffer,
+                                                const RgResource &desc) {
+    PhysicalResource res;
+    res.desc = desc;
+    res.external = true;
+    res.buffer = buffer;
+    resources_.push_back(std::move(res));
+    return static_cast<ResourceId>(resources_.size() - 1);
+}
+
+PassBuilder RenderGraph::begin_pass(std::string name) {
+    return PassBuilder(*this, std::move(name));
+}
+
+PassId RenderGraph::add_pass(RgPass pass) {
+    if (pass.id == kInvalidPass) {
+        pass.id = static_cast<PassId>(passes_.size());
+    }
+    passes_.push_back(std::move(pass));
+    return passes_.back().id;
+}
+
+void RenderGraph::execute(VkCommandBuffer cmd) {
+    // TODO: gravar cada passe físico em cmd, com barriers entre eles.
+    (void)cmd;
     for (auto &pp : physical_passes_) {
-        // TODO: implementar begin_render_pass + gravação de cada nó +
-        // end_render_pass, com barriers entre passes físicos.
-        (void)pp;
-        (void)cmd;
+        record_physical_pass(cmd, pp);
     }
 }
 
-VkImageView RenderGraph::image_view(const std::string &name) const {
-    auto it = resource_index_.find(name);
-    if (it == resource_index_.end()) return VK_NULL_HANDLE;
-    return resources_[it->second].view;
+void RenderGraph::finish_frame() {
+    // TODO: liberar transient resources, atualizar versões, write-back.
+    ++frame_index_;
 }
 
-VkBuffer RenderGraph::buffer(const std::string &name) const {
-    auto it = resource_index_.find(name);
-    if (it == resource_index_.end()) return VK_NULL_HANDLE;
-    return resources_[it->second].buffer;
+VkImageView RenderGraph::image_view(ResourceId id) const {
+    if (id >= resources_.size()) return VK_NULL_HANDLE;
+    return resources_[id].view;
 }
 
-void RenderGraph::reset() {
+VkBuffer RenderGraph::buffer(ResourceId id) const {
+    if (id >= resources_.size()) return VK_NULL_HANDLE;
+    return resources_[id].buffer;
+}
+
+void RenderGraph::reset_frame() {
     for (auto &res : resources_) {
         res.frame_version = 0;
     }
 }
 
-// ---------------------------------------------------------------- dependências
-void RenderGraph::build_dependencies() {
-    // Para cada recurso, descubra quais passes leem e quais escrevem.
-    // Isso é usado depois para ordenar passes e inserir barriers.
+void RenderGraph::bake_dependencies() {
+    // Para cada recurso, descubra quais passes leem e escrevem.
     for (auto &res : resources_) {
-        res.get_read_passes().clear();
-        res.get_write_passes().clear();
+        res.readers.clear();
+        res.writers.clear();
     }
-    for (unsigned p = 0; p < passes_.size(); ++p) {
+    for (PassId p = 0; p < passes_.size(); ++p) {
         const auto &node = passes_[p];
-        for (const auto &inp : node.inputs) {
-            auto it = resource_index_.find(inp.resource_name);
-            if (it != resource_index_.end()) {
-                resources_[it->second].get_read_passes().insert(p);
+        for (const auto &tex : node.sampled_textures) {
+            if (tex < resources_.size()) {
+                resources_[tex].readers.insert(p);
             }
         }
-        for (const auto &out : node.outputs) {
-            auto it = resource_index_.find(out.resource_name);
-            if (it != resource_index_.end()) {
-                resources_[it->second].get_write_passes().insert(p);
+        for (const auto &tex : node.input_attachments) {
+            if (tex < resources_.size()) {
+                resources_[tex].readers.insert(p);
+            }
+        }
+        if (node.color.texture < resources_.size()) {
+            resources_[node.color.texture].writers.insert(p);
+        }
+        if (node.depth_stencil.has_value() &&
+            node.depth_stencil->texture < resources_.size()) {
+            resources_[node.depth_stencil->texture].writers.insert(
+                node.depth_stencil->texture);
+        }
+    }
+    // Primeiro/último uso.
+    for (auto &res : resources_) {
+        res.first_use_pass = kInvalidPass;
+        res.last_use_pass = kInvalidPass;
+    }
+    for (PassId p = 0; p < passes_.size(); ++p) {
+        for (auto rid : passes_[p].sampled_textures) {
+            if (rid < resources_.size()) {
+                auto &r = resources_[rid];
+                if (r.first_use_pass == kInvalidPass || p < r.first_use_pass)
+                    r.first_use_pass = p;
+                if (r.last_use_pass == kInvalidPass || p > r.last_use_pass)
+                    r.last_use_pass = p;
+            }
+        }
+        for (auto rid : passes_[p].input_attachments) {
+            if (rid < resources_.size()) {
+                auto &r = resources_[rid];
+                if (r.first_use_pass == kInvalidPass || p < r.first_use_pass)
+                    r.first_use_pass = p;
+                if (r.last_use_pass == kInvalidPass || p > r.last_use_pass)
+                    r.last_use_pass = p;
             }
         }
     }
 }
 
-// ---------------------------------------------------------------- passes físicos
 void RenderGraph::build_physical_passes() {
-    // Agrupa nós lógicos em passes físicos. Passe simples: um nó lógico =
-    // um passe físico (sem subpasses ainda). Ordem topológica respeitando
-    // dependências de escrita->leitura.
+    // Um passe lógico = um passe físico (ordem topológica respeitando
+    // escrita->leitura).
     std::vector<unsigned> order;
     std::vector<unsigned> indegree(passes_.size(), 0);
     std::vector<std::vector<unsigned>> adj(passes_.size());
 
-    // p2 depende de p1 se p1 escreve um recurso que p2 lê.
     for (unsigned p1 = 0; p1 < passes_.size(); ++p1) {
         for (unsigned p2 = 0; p2 < passes_.size(); ++p2) {
             if (p1 == p2) continue;
             bool dep = false;
-            for (const auto &out : passes_[p1].outputs) {
-                for (const auto &inp : passes_[p2].inputs) {
-                    if (out.resource_name == inp.resource_name) {
+            for (const auto &out_tex : passes_[p1].sampled_textures) {
+                (void)out_tex;
+            }
+            // p2 depende de p1 se p1 escreve um recurso que p2 lê.
+            for (const auto &inp : passes_[p2].sampled_textures) {
+                for (unsigned w : resources_[inp].writers) {
+                    if (w == p1) {
+                        dep = true;
+                        break;
+                    }
+                }
+                if (dep) break;
+            }
+            for (const auto &inp : passes_[p2].input_attachments) {
+                for (unsigned w : resources_[inp].writers) {
+                    if (w == p1) {
                         dep = true;
                         break;
                     }
@@ -171,7 +309,6 @@ void RenderGraph::build_physical_passes() {
         }
     }
 
-    // Kahn's algorithm para ordenação topológica.
     std::vector<unsigned> queue;
     for (unsigned i = 0; i < passes_.size(); ++i) {
         if (indegree[i] == 0) queue.push_back(i);
@@ -185,46 +322,39 @@ void RenderGraph::build_physical_passes() {
         }
     }
 
-    // Cria um passe físico por nó lógico (na ordem topológica).
     physical_passes_.clear();
     physical_passes_.reserve(order.size());
     for (unsigned p : order) {
         PhysicalPass pp;
-        pp.passes.push_back(p);
+        pp.pass_id = static_cast<PassId>(p);
         physical_passes_.push_back(std::move(pp));
     }
 }
 
-// ---------------------------------------------------------------- render pass info
 void RenderGraph::build_render_pass_info() {
-    // Para cada passe físico, monta VkRenderPassCreateInfo com attachments,
-    // load/store ops e clear values.
     for (auto &pp : physical_passes_) {
+        const auto &node = passes_[pp.pass_id];
+
         VkRenderPassCreateInfo ci{};
         ci.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
 
-        // Coleta attachments únicos neste passe físico.
         std::vector<VkAttachmentDescription> attachments;
         std::vector<VkAttachmentReference> color_refs;
         VkAttachmentReference ds_ref{};
         bool has_ds = false;
+        std::unordered_map<ResourceId, uint32_t> attachment_index;
 
-        // Mapa de nome do recurso -> índice de attachment.
-        std::unordered_map<std::string, uint32_t> attachment_index;
-
-        auto add_attachment = [&](const std::string &name, bool is_ds,
+        auto add_attachment = [&](ResourceId res_id, bool is_ds,
                                   VkImageLayout layout,
                                   VkAttachmentLoadOp load_op,
                                   VkAttachmentStoreOp store_op) -> uint32_t {
-            auto it = attachment_index.find(name);
+            auto it = attachment_index.find(res_id);
             if (it != attachment_index.end()) return it->second;
-            // Busca o desc do recurso.
             VkFormat fmt = VK_FORMAT_UNDEFINED;
             VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
-            auto rit = resource_index_.find(name);
-            if (rit != resource_index_.end()) {
-                fmt = resources_[rit->second].desc.format;
-                samples = resources_[rit->second].desc.samples;
+            if (res_id < resources_.size()) {
+                fmt = static_cast<VkFormat>(resources_[res_id].desc.format);
+                samples = resources_[res_id].desc.samples;
             }
             VkAttachmentDescription att{};
             att.format = fmt;
@@ -237,50 +367,41 @@ void RenderGraph::build_render_pass_info() {
             att.finalLayout = layout;
             uint32_t idx = static_cast<uint32_t>(attachments.size());
             attachments.push_back(att);
-            attachment_index[name] = idx;
+            attachment_index[res_id] = idx;
             return idx;
         };
 
-        // Outputs de cor.
-        for (unsigned p : pp.passes) {
-            const auto &node = passes_[p];
-            for (const auto &out : node.outputs) {
-                if (out.resource_name.empty()) continue;
-                uint32_t idx = add_attachment(out.resource_name, false,
-                                              out.access.layout,
-                                              out.clear ? VK_ATTACHMENT_LOAD_OP_CLEAR
-                                                        : VK_ATTACHMENT_LOAD_OP_LOAD,
-                                              out.store ? VK_ATTACHMENT_STORE_OP_STORE
-                                                        : VK_ATTACHMENT_STORE_OP_DONT_CARE);
-                VkAttachmentReference ref{};
-                ref.attachment = idx;
-                ref.layout = out.access.layout;
-                color_refs.push_back(ref);
-            }
+        // Color attachment.
+        if (node.color.texture != kInvalidResource) {
+            uint32_t idx = add_attachment(
+                node.color.texture, false, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                node.color.load_op == RgLoadOp::Clear
+                    ? VK_ATTACHMENT_LOAD_OP_CLEAR
+                    : VK_ATTACHMENT_LOAD_OP_LOAD,
+                node.color.store_op == RgStoreOp::Store
+                    ? VK_ATTACHMENT_STORE_OP_STORE
+                    : VK_ATTACHMENT_STORE_OP_DONT_CARE);
+            VkAttachmentReference ref{};
+            ref.attachment = idx;
+            ref.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            color_refs.push_back(ref);
         }
 
-        // Outputs de profundidade/stêncil (primeiro encontrado).
-        for (unsigned p : pp.passes) {
-            const auto &node = passes_[p];
-            // Outputs de cor já foram tratados; aqui procuramos por depth
-            // implícito. Como o modelo atual não tem campo is_depth, usamos
-            // um marcador simples: se o nome contém "depth" ou "ds".
-            for (const auto &out : node.outputs) {
-                if (!has_ds && !out.resource_name.empty() &&
-                    (out.resource_name.find("depth") != std::string::npos ||
-                     out.resource_name.find("ds") != std::string::npos)) {
-                    uint32_t idx = add_attachment(out.resource_name, true,
-                                                  out.access.layout,
-                                                  out.clear ? VK_ATTACHMENT_LOAD_OP_CLEAR
-                                                            : VK_ATTACHMENT_LOAD_OP_LOAD,
-                                                  out.store ? VK_ATTACHMENT_STORE_OP_STORE
-                                                            : VK_ATTACHMENT_STORE_OP_DONT_CARE);
-                    ds_ref.attachment = idx;
-                    ds_ref.layout = out.access.layout;
-                    has_ds = true;
-                    break;
-                }
-            }
+        // Depth/stencil.
+        if (node.depth_stencil.has_value() &&
+            node.depth_stencil->texture != kInvalidResource) {
+            uint32_t idx = add_attachment(
+                node.depth_stencil->texture, true,
+                VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                node.depth_stencil->depth_load_op == RgLoadOp::Clear
+                    ? VK_ATTACHMENT_LOAD_OP_CLEAR
+                    : VK_ATTACHMENT_LOAD_OP_LOAD,
+                node.depth_stencil->depth_store_op == RgStoreOp::Store
+                    ? VK_ATTACHMENT_STORE_OP_STORE
+                    : VK_ATTACHMENT_STORE_OP_DONT_CARE);
+            ds_ref.attachment = idx;
+            ds_ref.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+            has_ds = true;
         }
 
         ci.attachmentCount = static_cast<uint32_t>(attachments.size());
@@ -300,29 +421,36 @@ void RenderGraph::build_render_pass_info() {
         VkRenderPass rp = VK_NULL_HANDLE;
         VkResult res = vkCreateRenderPass(device_, &ci, nullptr, &rp);
         if (res != VK_SUCCESS) {
-            // Se falhar (ex: sem attachments), continua sem render pass.
             rp = VK_NULL_HANDLE;
         }
         pp.render_pass = rp;
         pp.color_attachments.clear();
         for (auto &ref : color_refs) {
-            pp.color_attachments.push_back(
-                resources_[resource_index_.at(
-                    passes_[pp.passes[0]].outputs[ref.attachment].resource_name)]
-                    .view);
+            if (ref.attachment < attachments.size()) {
+                // Descobre o resource_id pelo índice de attachment.
+                // (simplificado: usa o primeiro color texture do passe)
+                if (node.color.texture != kInvalidResource &&
+                    node.color.texture < resources_.size()) {
+                    pp.color_attachments.push_back(
+                        resources_[node.color.texture].view);
+                }
+            }
         }
         pp.depth_stencil_attachment = VK_NULL_HANDLE;
         pp.clear_values.clear();
-        for (unsigned p : pp.passes) {
-            for (const auto &out : passes_[p].outputs) {
-                if (out.clear) {
-                    pp.clear_values.push_back(out.clear_value);
-                }
-            }
+        for (const auto &draw : node.draws) {
+            (void)draw;
         }
         attachments.clear();
         color_refs.clear();
     }
+}
+
+void RenderGraph::record_physical_pass(VkCommandBuffer cmd,
+                                       const PhysicalPass &pp) {
+    // TODO: gravar vkCmdBeginRendering, draws, vkCmdEndRendering.
+    (void)cmd;
+    (void)pp;
 }
 
 }  // namespace gpu
