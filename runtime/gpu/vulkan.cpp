@@ -2390,6 +2390,20 @@ VkCommandPool rg_cmd_pool() { return cmd_pool; }
 VkPhysicalDevice rg_phys() { return phys; }        // físico (para tipos de memória)
 VkCommandBuffer rg_rec() { return rec(); }         // inicia (ou reusa) o command buffer atual
 u64 rg_submit() { return submit(); }               // encerra e submete o command buffer na fila (timeline semáforo)
+
+// ---- objetos expostos para o backend de render graph
+VkPipelineLayout rg_layout() { return g_layout; }
+VkDescriptorSetLayout rg_g_dsl() { return g_dsl; }
+VkBuffer rg_dummy_buf() { return dummy_buf->b; }
+VkImageView rg_black_view() { return black->view; }
+VkSampler rg_dummy_sampler() { return dummy_sampler; }
+PFN_vkCmdPushDescriptorSetKHR rg_push_descriptors() { return vkPushDescriptors; }
+u32 rg_S() { return S; }
+u32 rg_MS() { return MS; }
+VkPipeline rg_get_pipeline(const DrawState &ds) { 
+    Pipe *p = get_pipeline(ds); 
+    return p ? p->ps : VK_NULL_HANDLE; 
+}
 void vk_flush(const RTConfig &rt, const MBatch &b);
 const void *vk_vs_kernel(const ShaderProgram *p, u32 entry, const ShaderSetup &s);
 void vk_guest_read(u32 paddr, u32 size);

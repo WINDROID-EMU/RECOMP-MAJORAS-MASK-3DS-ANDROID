@@ -7,11 +7,13 @@
 // Arquivo complementar: runtime/gpu/vk_render_graph.h
 
 #include "gpu/vk_render_graph.h"
+#include "gpu/vk_render_graph_backend.h"
 
 #include <algorithm>
 #include <cstring>
 #include <iostream>
 #include <set>
+#include <unordered_map>
 
 namespace gpu {
 
@@ -153,6 +155,73 @@ ResourceId RenderGraph::create_or_find_resource(const RgResource &desc) {
     return static_cast<ResourceId>(resources_.size() - 1);
 }
 
+namespace {
+bool is_depth(VkFormat f) {
+    return f == VK_FORMAT_D32_SFLOAT_S8_UINT || f == VK_FORMAT_D24_UNORM_S8_UINT;
+}
+u32 memory_type_index(VkPhysicalDevice phys, u32 type_bits, VkMemoryPropertyFlags props);
+}  // namespace
+
+bool RenderGraph::ensure_image(ResourceId id) {
+    if (id >= resources_.size()) return false;
+    auto &res = resources_[id];
+    if (res.image != VK_NULL_HANDLE) return true;
+    if (res.desc.width == 0 || res.desc.height == 0) return false;
+
+    VkFormat fmt = VK_FORMAT_R8G8B8A8_UNORM;
+    switch (res.desc.format) {
+        case RgFormat::R8G8B8A8_UNORM: fmt = VK_FORMAT_R8G8B8A8_UNORM; break;
+        case RgFormat::D32_SFLOAT_S8_UINT: fmt = VK_FORMAT_D32_SFLOAT_S8_UINT; break;
+        case RgFormat::D24_UNORM_S8_UINT: fmt = VK_FORMAT_D24_UNORM_S8_UINT; break;
+        case RgFormat::D16_UNORM: fmt = VK_FORMAT_D16_UNORM; break;
+        default: fmt = VK_FORMAT_R8G8B8A8_UNORM; break;
+    }
+
+    VkImageUsageFlags usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                              VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                              VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
+    if (is_depth(fmt)) usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                               VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+
+    VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    ci.imageType = VK_IMAGE_TYPE_2D;
+    ci.format = fmt;
+    ci.extent = {res.desc.width, res.desc.height, 1};
+    ci.mipLevels = 1;
+    ci.arrayLayers = 1;
+    ci.samples = res.desc.samples;
+    ci.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ci.usage = usage;
+    ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+
+    if (vkCreateImage(device_, &ci, nullptr, &res.image) != VK_SUCCESS) return false;
+
+    VkMemoryRequirements mr{};
+    vkGetImageMemoryRequirements(device_, res.image, &mr);
+    u32 mt = memory_type_index(phys_, mr.memoryTypeBits,
+                               VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (mt == ~0u) return false;
+    VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    ai.allocationSize = mr.size;
+    ai.memoryTypeIndex = mt;
+    if (vkAllocateMemory(device_, &ai, nullptr, &res.memory) != VK_SUCCESS) return false;
+    vkBindImageMemory(device_, res.image, res.memory, 0);
+
+    VkImageAspectFlags aspect = is_depth(fmt) ? (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)
+                                              : VK_IMAGE_ASPECT_COLOR_BIT;
+    VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    vi.image = res.image;
+    vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    vi.format = fmt;
+    vi.subresourceRange = {aspect, 0, 1, 0, 1};
+    if (vkCreateImageView(device_, &vi, nullptr, &res.view) != VK_SUCCESS) return false;
+
+    // Transição para GENERAL (como faz vulkan.cpp: todas as imagens ficam em GENERAL).
+    VkCommandBuffer cb = VK_NULL_HANDLE;
+    // Nota: a transição de layout será feita no command buffer do frame em record_physical_pass.
+    return true;
+}
+
 ResourceId RenderGraph::import_external(VkImage image, VkImageView view,
                                         const RgResource &desc) {
     PhysicalResource res;
@@ -231,8 +300,6 @@ void RenderGraph::set_gpu_newer(ResourceId id, bool v) {
 }
 
 void RenderGraph::reset_frame() {
-    // Destroi os render passes do frame anterior e limpa os passes, mas mantém os
-    // recursos (declarações), que são reusados de frame a frame (espelha TargetList).
     for (auto &pp : physical_passes_)
         if (pp.render_pass != VK_NULL_HANDLE) {
             vkDestroyRenderPass(device_, pp.render_pass, nullptr);
@@ -656,7 +723,6 @@ void RenderGraph::bake() {
     build_physical_passes();
     build_render_pass_info();
 }
-
 void RenderGraph::build_physical_passes() {
     // Um passe lógico = um passe físico (ordem topológica respeitando
     // escrita->leitura).
@@ -763,12 +829,8 @@ void RenderGraph::build_render_pass_info() {
         if (node.color.texture != kInvalidResource) {
             uint32_t idx = add_attachment(
                 node.color.texture, false, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                node.color.load_op == RgLoadOp::Clear
-                    ? VK_ATTACHMENT_LOAD_OP_CLEAR
-                    : VK_ATTACHMENT_LOAD_OP_LOAD,
-                node.color.store_op == RgStoreOp::Store
-                    ? VK_ATTACHMENT_STORE_OP_STORE
-                    : VK_ATTACHMENT_STORE_OP_DONT_CARE);
+                VK_ATTACHMENT_LOAD_OP_CLEAR,
+                VK_ATTACHMENT_STORE_OP_STORE);
             VkAttachmentReference ref{};
             ref.attachment = idx;
             ref.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -781,12 +843,8 @@ void RenderGraph::build_render_pass_info() {
             uint32_t idx = add_attachment(
                 node.depth_stencil->texture, true,
                 VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-                node.depth_stencil->depth_load_op == RgLoadOp::Clear
-                    ? VK_ATTACHMENT_LOAD_OP_CLEAR
-                    : VK_ATTACHMENT_LOAD_OP_LOAD,
-                node.depth_stencil->depth_store_op == RgStoreOp::Store
-                    ? VK_ATTACHMENT_STORE_OP_STORE
-                    : VK_ATTACHMENT_STORE_OP_DONT_CARE);
+                VK_ATTACHMENT_LOAD_OP_CLEAR,
+                VK_ATTACHMENT_STORE_OP_STORE);
             ds_ref.attachment = idx;
             ds_ref.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
             has_ds = true;
@@ -795,8 +853,8 @@ void RenderGraph::build_render_pass_info() {
         ci.attachmentCount = static_cast<uint32_t>(attachments.size());
         ci.pAttachments = attachments.data();
 
+        VkSubpassDescription subpass{};
         if (!color_refs.empty()) {
-            VkSubpassDescription subpass{};
             subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
             subpass.colorAttachmentCount =
                 static_cast<uint32_t>(color_refs.size());
@@ -804,6 +862,9 @@ void RenderGraph::build_render_pass_info() {
             if (has_ds) subpass.pDepthStencilAttachment = &ds_ref;
             ci.subpassCount = 1;
             ci.pSubpasses = &subpass;
+        } else {
+            ci.subpassCount = 0;
+            ci.pSubpasses = nullptr;
         }
 
         VkRenderPass rp = VK_NULL_HANDLE;
@@ -841,12 +902,14 @@ void RenderGraph::build_render_pass_info() {
 void RenderGraph::record_physical_pass(VkCommandBuffer cmd,
                                        const PhysicalPass &pp) {
     const auto &node = passes_[pp.pass_id];
+    if (!cmd) return;
 
     // Monta VkRenderingAttachmentInfo para color e depth/stencil.
+    // (tudo em GENERAL layout, como faz vulkan.cpp)
     VkRenderingAttachmentInfo ca{};
     ca.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
     ca.imageView = VK_NULL_HANDLE;
-    ca.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    ca.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
     ca.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
     ca.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
 
@@ -866,7 +929,7 @@ void RenderGraph::record_physical_pass(VkCommandBuffer cmd,
     VkRenderingAttachmentInfo da{};
     da.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
     da.imageView = VK_NULL_HANDLE;
-    da.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+    da.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
     da.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
     da.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
 
@@ -892,15 +955,116 @@ void RenderGraph::record_physical_pass(VkCommandBuffer cmd,
     ri.pDepthAttachment = (da.imageView != VK_NULL_HANDLE) ? &da : nullptr;
     ri.pStencilAttachment = (da.imageView != VK_NULL_HANDLE) ? &da : nullptr;
 
+    // Barreira: coloca os anexos em GENERAL (se ainda não estão) antes do passe.
+    VkImageMemoryBarrier2 barriers[2] = {};
+    u32 nbar = 0;
+    if (ca.imageView != VK_NULL_HANDLE) {
+        auto &res = resources_[node.color.texture];
+        barriers[nbar].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+        barriers[nbar].srcStageMask = VK_PIPELINE_STAGE_2_NONE;
+        barriers[nbar].dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        barriers[nbar].dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+        barriers[nbar].oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        barriers[nbar].newLayout = VK_IMAGE_LAYOUT_GENERAL;
+        barriers[nbar].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barriers[nbar].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barriers[nbar].image = res.image;
+        barriers[nbar].subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        nbar++;
+    }
+    if (da.imageView != VK_NULL_HANDLE) {
+        auto &res = resources_[node.depth_stencil->texture];
+        barriers[nbar].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+        barriers[nbar].srcStageMask = VK_PIPELINE_STAGE_2_NONE;
+        barriers[nbar].dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        barriers[nbar].dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+        barriers[nbar].oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        barriers[nbar].newLayout = VK_IMAGE_LAYOUT_GENERAL;
+        barriers[nbar].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barriers[nbar].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barriers[nbar].image = res.image;
+        barriers[nbar].subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT, 0, 1, 0, 1};
+        nbar++;
+    }
+    if (nbar > 0) {
+        VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+        di.imageMemoryBarrierCount = nbar;
+        di.pImageMemoryBarriers = barriers;
+        vkCmdPipelineBarrier2(cmd, &di);
+    }
+
     vkCmdBeginRendering(cmd, &ri);
 
+    // Estado dinâmico inicial (igual ao que vk_flush faz em begin()).
+    VkRect2D sc_full = {{0, 0}, {node.width, node.height}};
+    vkCmdSetScissor(cmd, 0, 1, &sc_full);
+    const VkViewport vp_full = {0, 0, (float)node.width, (float)node.height, 0, 1};
+    vkCmdSetViewport(cmd, 0, 1, &vp_full);
+    vkCmdSetCullMode(cmd, VK_CULL_MODE_NONE);
+    vkCmdSetFrontFace(cmd, VK_FRONT_FACE_COUNTER_CLOCKWISE);
+    vkCmdSetDepthTestEnable(cmd, VK_TRUE);
+
     // Para cada draw segment, grava comandos de desenho.
-    // TODO: bind pipeline, dynamic state, push descriptors, etc.
-    // Por enquanto, só faz vkCmdDraw (sem pipeline vinculado - placeholder).
     for (const auto &draw : node.draws) {
-        if (draw.index_count > 0 && draw.ds != nullptr) {
-            vkCmdDraw(cmd, draw.index_count, 1, draw.first_index, 0);
+        if (!draw.ds || draw.index_count == 0) continue;
+
+        // Obtém o pipeline deste DrawState.
+        VkPipeline pipe = rg_get_pipeline(*draw.ds);
+        if (!pipe) continue;
+
+        // Vincula o pipeline.
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+
+        // Scissor (usa full para Fase 1; scissor_rect não está exposto de vulkan.cpp).
+        vkCmdSetScissor(cmd, 0, 1, &sc_full);
+
+        // Viewport com flip Y (PICA y up, como vk_flush).
+        const VkViewport vp = {0, (float)node.height, (float)node.width, -(float)node.height, 0, 1};
+        vkCmdSetViewport(cmd, 0, 1, &vp);
+
+        // Dynamic state do DrawState.
+        const VkCompareOp dcmp = draw.ds->depth_test ? VK_COMPARE_OP_ALWAYS : VK_COMPARE_OP_ALWAYS;
+        const VkBool32 dwrite = draw.ds->depth_write ? VK_TRUE : VK_FALSE;
+        vkCmdSetDepthCompareOp(cmd, dcmp);
+        vkCmdSetDepthWriteEnable(cmd, dwrite);
+        if (draw.ds->stencil) {
+            vkCmdSetStencilTestEnable(cmd, VK_TRUE);
+            vkCmdSetStencilOp(cmd, VK_STENCIL_FACE_FRONT_AND_BACK,
+                              VK_STENCIL_OP_KEEP, VK_STENCIL_OP_KEEP, VK_STENCIL_OP_KEEP,
+                              VK_COMPARE_OP_ALWAYS);
+            vkCmdSetStencilCompareMask(cmd, VK_STENCIL_FACE_FRONT_AND_BACK, 0xff);
+            vkCmdSetStencilWriteMask(cmd, VK_STENCIL_FACE_FRONT_AND_BACK, 0xff);
+            vkCmdSetStencilReference(cmd, VK_STENCIL_FACE_FRONT_AND_BACK, 0);
+        } else {
+            vkCmdSetStencilTestEnable(cmd, VK_FALSE);
         }
+        const VkCullModeFlags cull =
+            draw.ds->cull == 1 ? VK_CULL_MODE_FRONT_BIT :
+            draw.ds->cull == 2 ? VK_CULL_MODE_BACK_BIT : VK_CULL_MODE_NONE;
+        vkCmdSetCullMode(cmd, cull);
+        const float bcf[4] = {(draw.ds->blend_color & 255) / 255.0f,
+                              ((draw.ds->blend_color >> 8) & 255) / 255.0f,
+                              ((draw.ds->blend_color >> 16) & 255) / 255.0f,
+                              (draw.ds->blend_color >> 24) / 255.0f};
+        vkCmdSetBlendConstants(cmd, bcf);
+
+        // Push constants VsDraw (espelha o layout de vulkan.cpp).
+        struct LocalVsDraw {
+            float rt[4], vp[4], clip[4];
+            u32 flags[4];
+        };
+        LocalVsDraw vd = {
+            {(float)node.width, (float)node.height, 0.0f, 0.0f},
+            {0.0f, 0.0f, 0.0f, 0.0f},
+            {0.0f, 0.0f, 0.0f, 0.0f},
+            {0, 0, 0, 0}
+        };
+        vkCmdPushConstants(cmd, rg_layout(), VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(vd), &vd);
+
+        // Push descriptors desabilitados na Fase 1 (bindings dummy via pipeline).
+
+        // Desenha (sem índice: o vertex shader gera vértices proceduralmente).
+        vkCmdDraw(cmd, draw.index_count, 1, draw.first_index, 0);
     }
 
     vkCmdEndRendering(cmd);

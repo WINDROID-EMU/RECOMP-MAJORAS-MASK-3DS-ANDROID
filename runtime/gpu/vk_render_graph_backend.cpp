@@ -64,9 +64,8 @@ static void rg_flush(const RTConfig &rt, const MBatch &b) {
 
     if (b.empty() || !rt.color_addr || !pptr(rt.color_addr)) return;
 
-    // Dimensões efetivas (com escala interna S). Ainda sem escala configurável:
-    // S = 1 (mesmo que o stub anterior assumia).
-    const u32 S = 1;
+    // Dimensões efetivas (escala interna do backend Vulkan).
+    const u32 S = rg_S();
     u32 w = rt.w * S;
     u32 h = rt.h * S;
 
@@ -84,7 +83,11 @@ static void rg_flush(const RTConfig &rt, const MBatch &b) {
     color_res.guest_h = rt.h;
     color_res.guest_fmt = rt.color_fmt;
     ResourceId color_id = g_rg_ctx.graph.create_or_find_resource(color_res);
-    g_rg_ctx.graph.set_gpu_newer(color_id, true);  // o GPU vai desenhar nesse target
+    g_rg_ctx.graph.set_gpu_newer(color_id, true);
+    if (!g_rg_ctx.graph.ensure_image(color_id)) {
+        LOG("gpu render graph: falha ao alocar imagem do render target de cor\n");
+        return;
+    }
 
     // --- Recurso de profundidade (opcional) ---
     bool has_depth = rt.depth_addr && pptr(rt.depth_addr);
@@ -104,6 +107,11 @@ static void rg_flush(const RTConfig &rt, const MBatch &b) {
         depth_res.guest_fmt = rt.depth_fmt;
         depth_id = g_rg_ctx.graph.create_or_find_resource(depth_res);
         g_rg_ctx.graph.set_gpu_newer(depth_id, true);
+        if (!g_rg_ctx.graph.ensure_image(depth_id)) {
+            LOG("gpu render graph: falha ao alocar imagem do render target de profundidade\n");
+            depth_id = kInvalidResource;
+            has_depth = false;
+        }
     }
 
     // --- Constrói o passe de desenho ---
@@ -123,19 +131,19 @@ static void rg_flush(const RTConfig &rt, const MBatch &b) {
         const DrawState *ds = seg.ds;
         if (!ds || ds->skip || ds->gas || ds->shadow_mode) continue;
 
-        u32 scissor[4] = {0, 0, 0, 0};
-        // TODO: calcular scissor_rect(ds, rt, S, scissor) - hwshared.h:39
+        u32 scissor[4] = {0, 0, w, h};
 
         pb.draw(ds, seg.first, seg.count, 0, scissor)
-          .uniform_buffer(kInvalidResource);  // TODO: buffer de uniforms (Uni)
+          .uniform_buffer(kInvalidResource);
     }
 
     pb.build();
 
     // --- Bake e grava no command buffer do Vulkan ---
     g_rg_ctx.graph.bake();
-    if (VkCommandBuffer cmd = rg_rec())
+    if (VkCommandBuffer cmd = rg_rec()) {
         g_rg_ctx.graph.execute(cmd);
+    }
     // O command buffer fica aberto; rg_end_list() encerra e submete na fila
     // (com o timeline semáforo). rg_poll() redefine o grafo no próximo frame.
 }

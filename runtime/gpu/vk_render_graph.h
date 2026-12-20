@@ -246,6 +246,10 @@ public:
     void display_transfer_to_guest(ResourceId src, u32 out_paddr, u32 out_w, u32 out_h,
                                    u32 flags, VkQueue queue, VkCommandPool cmd_pool);
 
+    // Garante que o recurso tenha uma VkImage e VkImageView alocadas (para render targets).
+    // Chame após create_or_find_resource/import_external antes de gravar comandos.
+    bool ensure_image(ResourceId id);
+
     // Limpa estado por frame (mantém declarações/recursos).
     void reset_frame();
 
