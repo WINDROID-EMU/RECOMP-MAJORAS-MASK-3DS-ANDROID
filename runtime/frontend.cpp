@@ -317,6 +317,7 @@ void frontend_init() {
         SDL_JoystickID *ids = SDL_GetGamepads(&n);
         if (n > 0) pad = SDL_OpenGamepad(ids[0]);
         SDL_free(ids);
+        if (pad) touch::gamepad(true);
     }
     if (const char *s = getenv("RECOMP_SCALE")) scale = atoi(s);
     layout = std::clamp(g_settings.layout, 0, frontend_layout_count() - 1);
@@ -774,7 +775,7 @@ static bool single_layout() { return !window2 && (layout == 1 || layout == 4 || 
 // own arrangement, as large as it fits.
 static void update_touch_layout() {
     if (!touch::enabled()) return;
-    touch::set_swap_shown(single_layout());
+    touch::set_swap_shown(false);
     if (window2) return;
     int ww, wh;
     SDL_GetWindowSize(window, &ww, &wh);
@@ -1827,7 +1828,10 @@ void frontend_run() {
                 if ((sc < SDL_SCANCODE_F1 && sc != SDL_SCANCODE_TAB) || (sc >= SDL_SCANCODE_KP_DIVIDE && sc <= SDL_SCANCODE_KP_PERIOD))
                     continue;  // a character (its text comes as SDL_EVENT_TEXT_INPUT), not a shortcut
             }
-            if (ev.type == SDL_EVENT_GAMEPAD_ADDED && !pad) pad = SDL_OpenGamepad(ev.gdevice.which);
+            if (ev.type == SDL_EVENT_GAMEPAD_ADDED) {
+                if (!pad) pad = SDL_OpenGamepad(ev.gdevice.which);
+                if (pad) touch::gamepad(true);
+            }
             if (ev.type == SDL_EVENT_GAMEPAD_REMOVED && pad && SDL_GetGamepadID(pad) == ev.gdevice.which) {
                 SDL_CloseGamepad(pad);  // another one still connected takes over; else back to the touch controls
                 int n = 0;

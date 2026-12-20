@@ -4,6 +4,7 @@
 #include <algorithm>
 
 #include "gpu/pica.h"
+#include "gpu/perf.h"
 
 #if defined(__aarch64__)
 #include <arm_neon.h>
@@ -609,6 +610,7 @@ static void build_draw_state(DrawState &ds) {
         if (ds.lighting) ag |= AG_QUAT | AG_VIEW;
     }
     ds.attr_groups = ag;
+    perf_apply(ds);  // optional low-power shortcuts: simplify the state before it becomes a shader key
 }
 
 // Metal: switching to another render target keeps the current batch open (parked) unless the new target shares

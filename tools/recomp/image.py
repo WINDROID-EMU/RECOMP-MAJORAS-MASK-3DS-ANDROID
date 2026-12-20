@@ -36,6 +36,15 @@ class Image:
         self.data = seg('data', d, True)
         self.segments = [self.text, self.rodata, self.data]
         self.texts = [self.text]
+        # Optional extra segments for patched code.bin payloads (e.g. Project Restoration + Hud2)
+        for es in info.get('extra_segments', []):
+            ea = es['addr']
+            esz = es['size']
+            off = ea - base
+            s = Segment(es['name'], ea, bytearray(code[off:off + esz]), esz, es.get('writable', False))
+            self.segments.append(s)
+            if es.get('exec', False):
+                self.texts.append(s)
         self.entry = base
         self.volatile = set()  # words the loader patches at run time: never folded as constants
         self.extra_entries = []

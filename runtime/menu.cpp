@@ -196,6 +196,22 @@ std::vector<Row> rows(Page p) {
         r.push_back({"Clock", clock_text("%d %b %Y %H:%M"), "", nullptr, [] { push(CLOCK); }});
         r.push_back({"Graphics", "", "", nullptr, [] { push(GRAPHICS); }});
         r.push_back({"Speed & audio", "", "", nullptr, [] { push(SPEED); }});
+        if (touch::enabled())
+            r.push_back({"Edit controls layout", std::to_string(s.touch_scale) + "% / " + std::to_string(s.touch_opacity) + "%",
+                         "Drag virtual controls, resize and change opacity.", nullptr, [] {
+                             settings_save();
+                             hud::set_editing(false);
+                             touch::set_editing(true);
+                             toggle();
+                         }});
+        if (g_game.program_id == 0x0004000000125600ull)
+            r.push_back({"Edit HUD layout", std::to_string(s.hud_scale) + "% / " + std::to_string(s.hud_opacity) + "%",
+                         "Drag hearts, magic, rupees, and D-Pad HUD.", nullptr, [] {
+                             settings_save();
+                             touch::set_editing(false);
+                             hud::set_editing(true);
+                             toggle();
+                         }});
         if (!profile::stacks().kinds.empty())
             r.push_back({"Stack items", onoff(s.stack_items),
                          "Several of the same item share one pocket, as in New Horizons. Off: stacks go back to "
@@ -677,7 +693,7 @@ bool kb_event(const SDL_Event &ev) {
         if (k == SDL_SCANCODE_RETURN || k == SDL_SCANCODE_KP_ENTER) {
             if (kb.multiline && (ev.key.mod & SDL_KMOD_SHIFT)) kb_insert("\n");
             else kb_close(true);
-        } else if (k == SDL_SCANCODE_ESCAPE) {
+        } else if (k == SDL_SCANCODE_ESCAPE || k == SDL_SCANCODE_AC_BACK) {
             kb_close(false);
         } else if (k == SDL_SCANCODE_BACKSPACE) {
             if (cmd) kb_text.clear();
@@ -884,7 +900,16 @@ bool keyboard_open() { return kb_open; }
 bool handle_event(const SDL_Event &ev) {
     if (kb_open) return kb_event(ev);
     const bool key = ev.type == SDL_EVENT_KEY_DOWN, pad = ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN;
-    if ((key && ev.key.scancode == SDL_SCANCODE_ESCAPE) || (pad && ev.gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE)) {
+    if ((key && (ev.key.scancode == SDL_SCANCODE_ESCAPE || ev.key.scancode == SDL_SCANCODE_AC_BACK)) ||
+        (pad && ev.gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE)) {
+        if (touch::editing()) {
+            touch::set_editing(false);
+            return true;
+        }
+        if (hud::editing()) {
+            hud::set_editing(false);
+            return true;
+        }
         if (open_) pop();
         else toggle();
         return true;

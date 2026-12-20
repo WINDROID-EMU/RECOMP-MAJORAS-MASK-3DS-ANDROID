@@ -1,6 +1,7 @@
 // PICA200 command processing, register side effects, thread pool and shared helpers.
 #include <pthread.h>
 
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
@@ -207,8 +208,12 @@ void worker_main(u32 tid) {
 void pool_init() {
     if (!workers.empty()) return;
     u32 hw = std::thread::hardware_concurrency();
+#ifdef __ANDROID__
+    u32 n = std::min<u32>(4, hw / 2);  // big.LITTLE: leave cores for the GX thread, SDL and the guest
+#else
     u32 n = hw > 2 ? hw - 2 : 0;
     if (n > 8) n = 8;
+#endif
     if (const char *e = getenv("GPU_THREADS")) n = (u32)atoi(e) > 0 ? (u32)atoi(e) - 1 : 0;
     for (u32 i = 0; i < n; i++) {
         workers.emplace_back(worker_main, i + 1);

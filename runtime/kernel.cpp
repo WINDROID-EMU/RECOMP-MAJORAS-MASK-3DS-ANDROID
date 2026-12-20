@@ -1044,8 +1044,15 @@ static void svc_locked(CPU *c, u32 imm, Lock &lk) {
         reschedule(lk);
         break;
     }
+    case 0x33:  // OpenProcess(out=r1, pid=r1): used by code mods (e.g. Project Restoration) with ControlProcessMemory
+        c->r[1] = 0xFFFF8001u;
+        c->r[0] = RES_OK;
+        break;
     case 0x35:  // GetProcessId
         c->r[1] = 0x28;
+        c->r[0] = RES_OK;
+        break;
+    case 0x70:  // ControlProcessMemory(process=r0, addr0=r1, addr1=r2, size=r3, type, perm): permissions are host-side
         c->r[0] = RES_OK;
         break;
     case 0x37: {  // GetThreadId(r1)

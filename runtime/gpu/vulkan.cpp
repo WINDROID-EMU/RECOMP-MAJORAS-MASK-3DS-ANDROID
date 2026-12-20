@@ -852,10 +852,22 @@ void save_pipeline_cache() {
     if (vkGetPipelineCacheData(dev, pcache, &n, data.data()) != VK_SUCCESS) return;
     const std::string tmp = pcache_path + ".tmp";
     if (FILE *f = fopen(tmp.c_str(), "wb")) {
-        fwrite(data.data(), 1, n, f);
+        const size_t wrote = fwrite(data.data(), 1, n, f);
         fclose(f);
+        if (wrote != n) {
+            LOG("gpu vulkan: pipeline cache write short (%zu/%zu bytes)\n", wrote, n);
+            return;
+        }
         std::error_code ec;
         std::filesystem::rename(tmp, pcache_path, ec);
+        if (ec) {
+            static bool warned = false;
+            if (!warned) {
+                warned = true;
+                LOG("gpu vulkan: failed to replace %s (%s); keeping %s as fallback\n",
+                    pcache_path.c_str(), ec.message().c_str(), tmp.c_str());
+            }
+        }
     }
 }
 
@@ -1406,6 +1418,7 @@ std::unordered_map<std::string, std::unique_ptr<Pipe>> &pipe_cache = *new std::u
 ShaderList pipe_list;  // known pipelines (hwshared.h)
 std::deque<std::string> &pipe_queue = *new std::deque<std::string>;
 int pipe_workers = 0;
+int pipe_inflight = 0;
 struct {
     u32 built = 0, fresh = 0, waited = 0, skipped = 0;
     double ms = 0, max_ms = 0, wait_ms = 0;
@@ -1446,11 +1459,13 @@ void pipe_worker() {
         Pipe &p = *pipe_cache[key];
         if (p.state != 0) continue;
         p.state = 1;
+        pipe_inflight++;
         lk.unlock();
         VkPipeline ps = build_pipeline(decode_key(key));
         lk.lock();
         p.ps = ps;
         p.state = 2;
+        pipe_inflight--;
         pipe_cv.notify_all();
         static bool reported = false;
         if (!reported && pipe_queue.empty() && pstats.built == pipe_cache.size() && (reported = true)) {
@@ -1515,6 +1530,7 @@ void build_vs_kernel(VsKern *k, const std::string &blob) {
 std::mutex &vs_queue_mtx = *new std::mutex;
 std::condition_variable &vs_queue_cv = *new std::condition_variable;
 std::deque<std::pair<VsKern *, std::string>> &vs_queue = *new std::deque<std::pair<VsKern *, std::string>>;
+int vs_inflight = 0;
 void vs_worker() {
     name_thread("vk-vertex-progs");
     std::unique_lock<std::mutex> lk(vs_queue_mtx);
@@ -1522,9 +1538,12 @@ void vs_worker() {
         vs_queue_cv.wait(lk, [] { return !vs_queue.empty(); });
         auto job = std::move(vs_queue.front());
         vs_queue.pop_front();
+        vs_inflight++;
         lk.unlock();
         build_vs_kernel(job.first, job.second);
         lk.lock();
+        vs_inflight--;
+        if (vs_queue.empty() && !vs_inflight) vs_queue_cv.notify_all();
     }
 }
 void vs_compile_async(VsKern *k, std::string blob) {
@@ -1572,12 +1591,18 @@ void pipelines_init() {
     {
         pcache_path = dir + "/" + tid + ".vkpc";
         std::vector<u8> data;
-        if (FILE *f = fopen(pcache_path.c_str(), "rb")) {
-            u8 b[65536];
-            size_t n;
-            while ((n = fread(b, 1, sizeof b, f)) > 0) data.insert(data.end(), b, b + n);
-            fclose(f);
-        }
+        auto read_pcache = [&](const std::string &path) {
+            if (FILE *f = fopen(path.c_str(), "rb")) {
+                u8 b[65536];
+                size_t n;
+                while ((n = fread(b, 1, sizeof b, f)) > 0) data.insert(data.end(), b, b + n);
+                fclose(f);
+                return true;
+            }
+            return false;
+        };
+        if (!read_pcache(pcache_path) && read_pcache(pcache_path + ".tmp"))
+            LOG("gpu vulkan: loaded pipeline cache fallback from %s.tmp (%zu bytes)\n", pcache_path.c_str(), data.size());
         VkPipelineCacheCreateInfo ci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
         ci.initialDataSize = data.size();
         ci.pInitialData = data.empty() ? nullptr : data.data();
@@ -1595,18 +1620,42 @@ void pipelines_init() {
     pipe_list = load_shader_list("pipelines.bin", ".bin", kKeyMagic, kKeyVersion);
     if (!pipe_list.shipped_path.empty())
         LOG("gpu vulkan: %zu pipelines listed in %s\n", pipe_list.shipped, pipe_list.shipped_path.c_str());
-    std::lock_guard<std::mutex> lk(pipe_mtx);
-    for (auto &k : pipe_list.items) {
-        auto &p = pipe_cache[k];
-        if (p) continue;
-        p = std::make_unique<Pipe>();
-        p->known = true;
-        pipe_queue.push_back(k);
+    size_t n_pipes = 0;
+    {
+        std::lock_guard<std::mutex> lk(pipe_mtx);
+        for (auto &k : pipe_list.items) {
+            auto &p = pipe_cache[k];
+            if (p) continue;
+            p = std::make_unique<Pipe>();
+            p->known = true;
+            pipe_queue.push_back(k);
+        }
+        if (!pipe_queue.empty()) start_workers();
+        pipe_cv.notify_all();
+        n_pipes = pipe_cache.size();
     }
-    if (!pipe_queue.empty()) start_workers();
-    pipe_cv.notify_all();
+    const bool wait_precompile = getenv("GPU_WAIT_PRECOMPILE") != nullptr;
+    if (wait_precompile) {
+        size_t n_vs = 0;
+        {
+            std::lock_guard<std::recursive_mutex> vklk(vk_mtx);
+            n_vs = vk_cache.size();
+        }
+        LOG("gpu vulkan: pre-warming %zu pipelines and %zu vertex programs before start...\n", n_pipes, n_vs);
+        {
+            std::unique_lock<std::mutex> vlk(vs_queue_mtx);
+            vs_queue_cv.wait(vlk, [] { return vs_queue.empty() && !vs_inflight; });
+        }
+        {
+            std::unique_lock<std::mutex> plk(pipe_mtx);
+            pipe_cv.wait(plk, [] { return pipe_queue.empty() && !pipe_inflight; });
+        }
+        LOG("gpu vulkan: pre-warm complete (%zu pipelines, %zu vertex programs) in %.1f ms\n", n_pipes, n_vs,
+            now_ms() - t0);
+        return;
+    }
     LOG("gpu vulkan: %zu known pipelines (%zu shipped, %zu in %s), building in the background%s (%.1f ms)\n",
-        pipe_cache.size(), pipe_list.shipped, pipe_list.items.size() - pipe_list.shipped, pipe_list.user_path.c_str(), sync_shaders ? "; new ones synchronously" : "",
+        n_pipes, pipe_list.shipped, pipe_list.items.size() - pipe_list.shipped, pipe_list.user_path.c_str(), sync_shaders ? "; new ones synchronously" : "",
         now_ms() - t0);
 }
 

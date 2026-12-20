@@ -164,6 +164,26 @@ void load_game(const std::string &dir) {
     copy(g_game.ro_addr, g_game.ro_size);
     copy(g_game.data_addr, g_game.data_size);
     memset(gptr(g_game.data_addr + g_game.data_size), 0, g_game.bss_size);
+    // Support patched code.bin payloads (e.g. Luma3DS / Project Restoration) appended after data
+    const u32 data_end_off = (g_game.data_addr - base) + g_game.data_size;
+    if (code.size() > data_end_off) {
+        const u32 tail_off = (data_end_off + 0xFFFu) & ~0xFFFu;
+        if (code.size() > tail_off) {
+            const u32 tail_sz = (u32)(code.size() - tail_off);
+            const u32 bss_end = g_game.data_addr + g_game.data_size + g_game.bss_size;
+            if (base + tail_off + tail_sz <= bss_end) {
+                for (u32 o = 0; o < tail_sz; o += 0x1000) {
+                    u32 n = std::min<u32>(0x1000, tail_sz - o);
+                    bool any = false;
+                    for (u32 k = 0; k < n; k++) {
+                        if (code[tail_off + o + k]) { any = true; break; }
+                    }
+                    if (any) memcpy(gptr(base + tail_off + o), &code[tail_off + o], n);
+                }
+                LOG("[loader] copied extra code.bin payload %08x+%x\n", base + tail_off, tail_sz);
+            }
+        }
+    }
     init_config_mem();
     init_shared_page();
     LOG("[loader] %s (%016llx): text %08x+%x ro %08x+%x data %08x+%x bss %x stack %x prio %d\n", g_game.title.c_str(),

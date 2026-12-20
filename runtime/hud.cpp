@@ -302,7 +302,7 @@ const Tex &text(SDL_Renderer *r, const std::string &s, float size, float px) {
 // Built-in MM3D (0004000000125600 / Project Restoration) hearts and magic meter overlay.
 // Reads game::CommonData (0x7751D8) -> save (0x7751E0) -> player (0x7752FC):
 //   health_max (+0x1A, u16), health_current (+0x1C, u16), magic_size_type (+0x1E, u8), magic (+0x1F, u8)
-void draw_mm3d_heart(SDL_Renderer *r, float cx, float cy, float size, int quarters) {
+void draw_mm3d_heart(SDL_Renderer *r, float cx, float cy, float size, int quarters, float ho) {
     // Parametric heart outline sampled into a smooth polygon
     constexpr int kN = 28;
     auto heart_pt = [&](int i, float s) -> SDL_FPoint {
@@ -334,12 +334,12 @@ void draw_mm3d_heart(SDL_Renderer *r, float cx, float cy, float size, int quarte
     };
     const float s_outer = size / 32.0f;
     const float s_inner = s_outer * 0.80f;
-    draw_fan(s_outer, {0.08f, 0.04f, 0.04f, 0.82f}, 4);  // dark outline
-    draw_fan(s_inner, {0.16f, 0.14f, 0.14f, 0.65f}, 4);  // empty heart background
-    if (quarters > 0) draw_fan(s_inner, {0.92f, 0.14f, 0.16f, 0.96f}, std::min(quarters, 4));
+    draw_fan(s_outer, {0.08f, 0.04f, 0.04f, 0.82f * ho}, 4);  // dark outline
+    draw_fan(s_inner, {0.16f, 0.14f, 0.14f, 0.65f * ho}, 4);  // empty heart background
+    if (quarters > 0) draw_fan(s_inner, {0.92f, 0.14f, 0.16f, 0.96f * ho}, std::min(quarters, 4));
     if (quarters >= 2) {
         // Subtle specular highlight on top-left lobe
-        const SDL_FColor hi{1.0f, 0.62f, 0.64f, 0.55f};
+        const SDL_FColor hi{1.0f, 0.62f, 0.64f, 0.55f * ho};
         const float hs = s_inner * 0.35f;
         const SDL_FRect dot{cx - 7.0f * s_inner - hs, cy - 7.5f * s_inner - hs, hs * 2.4f, hs * 1.8f};
         SDL_SetRenderDrawColorFloat(r, hi.r, hi.g, hi.b, hi.a);
@@ -347,7 +347,7 @@ void draw_mm3d_heart(SDL_Renderer *r, float cx, float cy, float size, int quarte
     }
 }
 
-void draw_mm3d_rupee(SDL_Renderer *r, float cx, float cy, float h) {
+void draw_mm3d_rupee(SDL_Renderer *r, float cx, float cy, float h, float ho) {
     const float w = h * 0.68f, hh = h * 0.5f, hw = w * 0.5f, bevel = h * 0.22f;
     auto poly = [&](const std::vector<SDL_FPoint> &pts, SDL_FColor c) {
         std::vector<SDL_Vertex> v{{{cx, cy}, c, {}}};
@@ -367,13 +367,13 @@ void draw_mm3d_rupee(SDL_Renderer *r, float cx, float cy, float h) {
             {cx - hw * s, cy - (hh - bevel) * s},
         };
     };
-    poly(shape(1.16f), {0.04f, 0.08f, 0.04f, 0.85f});  // dark outline
-    poly(shape(0.95f), {0.14f, 0.78f, 0.26f, 0.98f});  // green rupee body
+    poly(shape(1.16f), {0.04f, 0.08f, 0.04f, 0.85f * ho});  // dark outline
+    poly(shape(0.95f), {0.14f, 0.78f, 0.26f, 0.98f * ho});  // green rupee body
     poly({{cx, cy - hh * 0.92f}, {cx, cy + hh * 0.92f},
           {cx - hw * 0.92f, cy + (hh - bevel) * 0.92f},
           {cx - hw * 0.92f, cy - (hh - bevel) * 0.92f}},
-         {0.46f, 0.98f, 0.54f, 0.45f});  // left facet highlight
-    poly(shape(0.46f), {0.72f, 1.0f, 0.78f, 0.42f});   // center gem facet
+         {0.46f, 0.98f, 0.54f, 0.45f * ho});  // left facet highlight
+    poly(shape(0.46f), {0.72f, 1.0f, 0.78f, 0.42f * ho});   // center gem facet
 }
 
 bool decode_etc1a4(const u8 *d, size_t size, int w, int h, std::vector<u32> &out) {
@@ -472,7 +472,7 @@ const Mm3dDpadIcons &mm3d_dpad_icons(SDL_Renderer *r) {
     return icons;
 }
 
-void draw_mm3d_dpad_hud(SDL_Renderer *r, float cx, float cy, float k, float px,
+void draw_mm3d_dpad_hud(SDL_Renderer *r, float cx, float cy, float k, float px, float ho,
                         bool has_goron, bool has_zora, bool has_deku, bool has_ocarina) {
     const Mm3dDpadIcons &icons = mm3d_dpad_icons(r);
     struct Slot {
@@ -534,9 +534,9 @@ void draw_mm3d_dpad_hud(SDL_Renderer *r, float cx, float cy, float k, float px,
 
     for (int d = 0; d < 4; d++) {
         // Subtle dark drop/border + light silver-gray beveled face (matching reference image)
-        draw_arrow_btn(d, 1.07f, {0.42f, 0.44f, 0.48f, 0.78f});
-        draw_arrow_btn(d, 0.96f, {0.74f, 0.76f, 0.80f, 0.90f});
-        draw_arrow_btn(d, 0.72f, {0.82f, 0.84f, 0.88f, 0.35f});
+        draw_arrow_btn(d, 1.07f, {0.42f, 0.44f, 0.48f, 0.78f * ho});
+        draw_arrow_btn(d, 0.96f, {0.74f, 0.76f, 0.80f, 0.90f * ho});
+        draw_arrow_btn(d, 0.72f, {0.82f, 0.84f, 0.88f, 0.35f * ho});
     }
 
     // Official game icons attached to each D-Pad direction (isolated textures: zero neighbor bleed)
@@ -546,18 +546,23 @@ void draw_mm3d_dpad_hud(SDL_Renderer *r, float cx, float cy, float k, float px,
         if (s.tex) {
             if (s.owned) {
                 SDL_SetTextureColorMod(s.tex, 255, 255, 255);
-                SDL_SetTextureAlphaModFloat(s.tex, 1.0f);
+                SDL_SetTextureAlphaModFloat(s.tex, 1.0f * ho);
             } else {
                 SDL_SetTextureColorMod(s.tex, 150, 150, 150);
-                SDL_SetTextureAlphaModFloat(s.tex, 0.28f);
+                SDL_SetTextureAlphaModFloat(s.tex, 0.28f * ho);
             }
             SDL_RenderTexture(r, s.tex, nullptr, &dst);
+            SDL_SetTextureAlphaModFloat(s.tex, 1.0f);
         } else {
             const Tex &lt = text(r, s.fallback, 8.5f, px);
             if (lt.t) {
-                SDL_SetTextureAlphaModFloat(lt.t, s.owned ? 1.0f : 0.35f);
+                const float ta = (s.owned ? 1.0f : 0.35f) * ho;
+                const Uint8 ch = (Uint8)std::lround(255.0f * ta);
+                SDL_SetTextureColorMod(lt.t, ch, ch, ch);
+                SDL_SetTextureAlphaModFloat(lt.t, ta);
                 const SDL_FRect ld{sx - lt.w * k * 0.5f, sy - lt.h * k * 0.5f, lt.w * k, lt.h * k};
                 SDL_RenderTexture(r, lt.t, nullptr, &ld);
+                SDL_SetTextureColorMod(lt.t, 255, 255, 255);
                 SDL_SetTextureAlphaModFloat(lt.t, 1.0f);
             }
         }
@@ -565,11 +570,11 @@ void draw_mm3d_dpad_hud(SDL_Renderer *r, float cx, float cy, float k, float px,
 }
 
 bool hud_edit_mode;
-int hud_drag_id = -1;     // 0 hearts, 1 magic, 2 rupees, 3 dpad
+int hud_drag_id = -1;     // 0 hearts, 1 magic, 2 rupees, 3 dpad, 100 size slider, 101 opacity slider
 SDL_FingerID hud_drag_finger = 0;
 float hud_drag_ox, hud_drag_oy;
 SDL_FRect hud_elem_r[4];  // last drawn bounding boxes in render units
-SDL_FRect hud_bar[5];     // editor toolbar in render units: Size-, Size+, Op-, Op+, Done
+SDL_FRect hud_size_bar, hud_op_bar, hud_reset_btn, hud_done_btn;  // editor controls in render units
 
 void draw_mm3d_hud(SDL_Renderer *r, const SDL_FRect &top) {
     const bool ed = hud_edit_mode;
@@ -609,7 +614,7 @@ void draw_mm3d_hud(SDL_Renderer *r, const SDL_FRect &top) {
     }
 
     const float hs = std::clamp(g_settings.hud_scale, 50, 180) / 100.0f;
-    const float ho = ed ? 1.0f : (std::clamp(g_settings.hud_opacity, 15, 100) / 100.0f);
+    const float ho = std::clamp(g_settings.hud_opacity, 15, 100) / 100.0f;
     const float k = (top.w / 400.0f) * hs;  // scaled render units per top-screen pixel
     const float bk = top.w / 400.0f;        // unscaled render units per top-screen pixel
     float sx = 1, sy = 1;
@@ -639,7 +644,7 @@ void draw_mm3d_hud(SDL_Renderer *r, const SDL_FRect &top) {
         const int row = i / 10, col = i % 10;
         const int hp = (int)health_cur - i * 16;
         const int q = hp >= 16 ? 4 : hp >= 12 ? 3 : hp >= 8 ? 2 : hp >= 4 ? 1 : 0;
-        draw_mm3d_heart(r, hp0.x + col * h_step + h_size * 0.5f, hp0.y + row * (h_size + 1.5f * k) + h_size * 0.5f, h_size, q);
+        draw_mm3d_heart(r, hp0.x + col * h_step + h_size * 0.5f, hp0.y + row * (h_size + 1.5f * k) + h_size * 0.5f, h_size, q, ho);
     }
     const int h_cols = std::min(total_hearts, 10);
     hud_elem_r[0] = {hp0.x, hp0.y, h_cols * h_step, rows * (h_size + 1.5f * k)};
@@ -680,15 +685,18 @@ void draw_mm3d_hud(SDL_Renderer *r, const SDL_FRect &top) {
     const SDL_FPoint rp = anchor(2, top.x + 12.0f * bk, top.y + top.h - 20.0f * bk);
     const float r_cx = rp.x + 4.5f * k;
     const float r_cy = rp.y + r_h * 0.5f;
-    draw_mm3d_rupee(r, r_cx, r_cy, r_h);
+    draw_mm3d_rupee(r, r_cx, r_cy, r_h, ho);
     char num[16];
     snprintf(num, sizeof num, "%03u", (unsigned)rupees);
     const Tex &nt = text(r, num, 11.5f, px);
     float rw = 36.0f * k;
     if (nt.t) {
+        const Uint8 ch = (Uint8)std::lround(255.0f * ho);
+        SDL_SetTextureColorMod(nt.t, ch, ch, ch);
         SDL_SetTextureAlphaModFloat(nt.t, ho);
         const SDL_FRect nd{rp.x + 11.0f * k, r_cy - nt.h * k * 0.5f, nt.w * k, nt.h * k};
         SDL_RenderTexture(r, nt.t, nullptr, &nd);
+        SDL_SetTextureColorMod(nt.t, 255, 255, 255);
         SDL_SetTextureAlphaModFloat(nt.t, 1.0f);
         rw = 11.0f * k + nt.w * k;
     }
@@ -696,7 +704,7 @@ void draw_mm3d_hud(SDL_Renderer *r, const SDL_FRect &top) {
 
     // 3: Project Restoration D-Pad quick-item HUD
     const SDL_FPoint dp = anchor(3, top.x + top.w - 34.0f * bk, top.y + 34.0f * bk);
-    draw_mm3d_dpad_hud(r, dp.x, dp.y, k, px, has_goron, has_zora, has_deku, has_ocarina);
+    draw_mm3d_dpad_hud(r, dp.x, dp.y, k, px, ho, has_goron, has_zora, has_deku, has_ocarina);
     const float dr = 27.0f * k;
     hud_elem_r[3] = {dp.x - dr, dp.y - dr, dr * 2.0f, dr * 2.0f};
 
@@ -711,30 +719,58 @@ void draw_mm3d_hud(SDL_Renderer *r, const SDL_FRect &top) {
             SDL_SetRenderDrawColorFloat(r, hl.r, hl.g, hl.b, hl.a);
             SDL_RenderRect(r, &pad_r);
         }
-        // Compact toolbar at bottom-center of top screen: Size- | Size+ | Op- | Op+ | Done
-        const float bh = 16.0f * bk, bw = 42.0f * bk, gap = 4.0f * bk;
-        const float tw = bw * 5 + gap * 4;
-        const float bx0 = top.x + (top.w - tw) * 0.5f, by0 = top.y + top.h - bh - 12.0f * bk;
-        const char *lbls[5] = {"Size-", "Size+", "Op-", "Op+", "Done"};
-        for (int i = 0; i < 5; i++) {
-            hud_bar[i] = {bx0 + i * (bw + gap), by0, bw, bh};
-            SDL_SetRenderDrawColorFloat(r, i == 4 ? 0.18f : 0.08f, i == 4 ? 0.62f : 0.08f, i == 4 ? 0.28f : 0.10f, 0.92f);
-            SDL_RenderFillRect(r, &hud_bar[i]);
+        // Compact editor panel with two seekbars (Size & Opacity) + Reset / Done
+        const float pw = std::min(top.w - 20.0f * bk, 230.0f * bk), ph = 52.0f * bk;
+        const float px0 = top.x + (top.w - pw) * 0.5f, py0 = top.y + top.h - ph - 8.0f * bk;
+        const SDL_FRect panel{px0, py0, pw, ph};
+        SDL_SetRenderDrawColorFloat(r, 0.06f, 0.06f, 0.08f, 0.88f);
+        SDL_RenderFillRect(r, &panel);
+        SDL_SetRenderDrawColorFloat(r, hl.r, hl.g, hl.b, hl.a);
+        SDL_RenderRect(r, &panel);
+
+        auto draw_seekbar = [&](const SDL_FRect &bar, float frac, const char *txt) {
+            const Tex &tl = text(r, txt, 6.8f, bk * sx);
+            if (tl.t) {
+                const SDL_FRect ld{bar.x, bar.y - tl.h * bk - 1.5f * bk, tl.w * bk, tl.h * bk};
+                SDL_RenderTexture(r, tl.t, nullptr, &ld);
+            }
+            SDL_SetRenderDrawColorFloat(r, 0.25f, 0.26f, 0.30f, 0.95f);
+            SDL_RenderFillRect(r, &bar);
+            const SDL_FRect fl{bar.x, bar.y, std::max(bar.h, bar.w * frac), bar.h};
+            SDL_SetRenderDrawColorFloat(r, 1.0f, 0.84f, 0.0f, 0.95f);
+            SDL_RenderFillRect(r, &fl);
+            const float kr = 4.6f * bk;
+            const SDL_FRect kn{bar.x + bar.w * frac - kr, bar.y + bar.h * 0.5f - kr, kr * 2.0f, kr * 2.0f};
+            SDL_SetRenderDrawColorFloat(r, 1.0f, 1.0f, 1.0f, 1.0f);
+            SDL_RenderFillRect(r, &kn);
             SDL_SetRenderDrawColorFloat(r, hl.r, hl.g, hl.b, hl.a);
-            SDL_RenderRect(r, &hud_bar[i]);
-            const Tex &lt = text(r, lbls[i], 8.5f, bk * sx);
+            SDL_RenderRect(r, &kn);
+        };
+
+        const float bw = pw - 62.0f * bk, bh = 3.8f * bk;
+        hud_size_bar = {px0 + 8.0f * bk, py0 + 16.0f * bk, bw, bh};
+        hud_op_bar = {px0 + 8.0f * bk, py0 + 38.0f * bk, bw, bh};
+        char s_txt[32], o_txt[32];
+        snprintf(s_txt, sizeof s_txt, "Size: %d%%", g_settings.hud_scale);
+        snprintf(o_txt, sizeof o_txt, "Opacity: %d%%", g_settings.hud_opacity);
+        draw_seekbar(hud_size_bar, (g_settings.hud_scale - 50.0f) / 130.0f, s_txt);
+        draw_seekbar(hud_op_bar, (g_settings.hud_opacity - 15.0f) / 85.0f, o_txt);
+
+        hud_reset_btn = {px0 + pw - 46.0f * bk, py0 + 8.0f * bk, 38.0f * bk, 16.0f * bk};
+        hud_done_btn = {px0 + pw - 46.0f * bk, py0 + 28.0f * bk, 38.0f * bk, 16.0f * bk};
+        auto draw_btn = [&](const SDL_FRect &b, float rr, float gg, float bb, const char *txt) {
+            SDL_SetRenderDrawColorFloat(r, rr, gg, bb, 0.95f);
+            SDL_RenderFillRect(r, &b);
+            SDL_SetRenderDrawColorFloat(r, hl.r, hl.g, hl.b, hl.a);
+            SDL_RenderRect(r, &b);
+            const Tex &lt = text(r, txt, 7.2f, bk * sx);
             if (lt.t) {
-                const SDL_FRect ld{hud_bar[i].x + (bw - lt.w * bk) * 0.5f, hud_bar[i].y + (bh - lt.h * bk) * 0.5f, lt.w * bk, lt.h * bk};
+                const SDL_FRect ld{b.x + (b.w - lt.w * bk) * 0.5f, b.y + (b.h - lt.h * bk) * 0.5f, lt.w * bk, lt.h * bk};
                 SDL_RenderTexture(r, lt.t, nullptr, &ld);
             }
-        }
-        char info[64];
-        snprintf(info, sizeof info, "HUD %d%%  Opacity %d%%  (drag items)", g_settings.hud_scale, g_settings.hud_opacity);
-        const Tex &it = text(r, info, 8.0f, bk * sx);
-        if (it.t) {
-            const SDL_FRect id{top.x + (top.w - it.w * bk) * 0.5f, by0 - it.h * bk - 3.0f * bk, it.w * bk, it.h * bk};
-            SDL_RenderTexture(r, it.t, nullptr, &id);
-        }
+        };
+        draw_btn(hud_reset_btn, 0.22f, 0.22f, 0.26f, "Reset");
+        draw_btn(hud_done_btn, 0.18f, 0.62f, 0.28f, "Done");
     }
 }
 
@@ -783,17 +819,20 @@ bool handle_event(const SDL_Event &ev, const SDL_FRect &top, SDL_Window *win, SD
     }
     SDL_RenderCoordinatesFromWindow(ren, wx, wy, &lx, &ly);
     auto in = [&](const SDL_FRect &b) { return b.w > 0 && lx >= b.x && lx < b.x + b.w && ly >= b.y && ly < b.y + b.h; };
+    auto apply_slider = [&](int which, float px) {
+        const SDL_FRect &b = which == 100 ? hud_size_bar : hud_op_bar;
+        const float t = std::clamp((px - b.x) / std::max(b.w, 1.0f), 0.0f, 1.0f);
+        if (which == 100) g_settings.hud_scale = (int)std::lround(50.0f + t * 130.0f);
+        else g_settings.hud_opacity = (int)std::lround(15.0f + t * 85.0f);
+    };
     if (down) {
-        for (int i = 0; i < 5; i++) {
-            if (in(hud_bar[i])) {
-                if (i == 0) g_settings.hud_scale = std::clamp(g_settings.hud_scale - 10, 50, 180);
-                else if (i == 1) g_settings.hud_scale = std::clamp(g_settings.hud_scale + 10, 50, 180);
-                else if (i == 2) g_settings.hud_opacity = std::clamp(g_settings.hud_opacity - 5, 15, 100);
-                else if (i == 3) g_settings.hud_opacity = std::clamp(g_settings.hud_opacity + 5, 15, 100);
-                else if (i == 4) set_editing(false);
-                return true;
-            }
-        }
+        if (in(hud_done_btn)) { set_editing(false); return true; }
+        if (in(hud_reset_btn)) { reset_layout(); return true; }
+        const float bk = top.w / 400.0f;
+        SDL_FRect sb{hud_size_bar.x - 5.0f * bk, hud_size_bar.y - 6.0f * bk, hud_size_bar.w + 10.0f * bk, hud_size_bar.h + 12.0f * bk};
+        SDL_FRect ob{hud_op_bar.x - 5.0f * bk, hud_op_bar.y - 6.0f * bk, hud_op_bar.w + 10.0f * bk, hud_op_bar.h + 12.0f * bk};
+        if (in(sb)) { hud_drag_id = 100; hud_drag_finger = id; apply_slider(100, lx); return true; }
+        if (in(ob)) { hud_drag_id = 101; hud_drag_finger = id; apply_slider(101, lx); return true; }
         for (int i = 3; i >= 0; i--) {
             if (in(hud_elem_r[i])) {
                 hud_drag_id = i;
@@ -808,6 +847,10 @@ bool handle_event(const SDL_Event &ev, const SDL_FRect &top, SDL_Window *win, SD
         return true;
     }
     if (move && hud_drag_id >= 0 && id == hud_drag_finger) {
+        if (hud_drag_id == 100 || hud_drag_id == 101) {
+            apply_slider(hud_drag_id, lx);
+            return true;
+        }
         const float nx = std::clamp((lx + hud_drag_ox - top.x) * 1000.0f / top.w, 1.0f, 999.0f);
         const float ny = std::clamp((ly + hud_drag_oy - top.y) * 1000.0f / top.h, 1.0f, 999.0f);
         g_settings.hud_custom = true;

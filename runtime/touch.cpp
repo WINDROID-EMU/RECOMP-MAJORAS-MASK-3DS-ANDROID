@@ -45,10 +45,10 @@ SDL_Rect laid_safe;
 bool laid_swap, swap_shown, hidden, menu_tapped, swap_tapped;
 int laid_touch_scale = -1;
 bool edit_mode;
-int drag_slot = -1;            // 0..12 in g_settings.touch_pos
+int drag_slot = -1;            // 0..12 in g_settings.touch_pos, or 100 = size slider, 101 = opacity slider
 SDL_FingerID drag_finger = 0;
 float drag_ox, drag_oy;
-SDL_FRect ed_bar[5];           // editor toolbar: size-, size+, op-, op+, done
+SDL_FRect ed_size_bar, ed_op_bar, ed_done_btn, ed_reset_btn;  // editor panel controls in points
 
 // Map a Control to its saved slot index (0..12), or -1 if not draggable
 int control_slot(const Control &c) {
@@ -255,10 +255,6 @@ void lay_out() {
         const float sd = 130.0f * sf;
         circle(BUTTON, BTN_SELECT, nullptr, wx(1120.0f), wy(980.0f), sd);
         circle(BUTTON, BTN_START, nullptr, wx(1330.0f), wy(980.0f), sd);
-
-        // Settings / Menu button (top-center, r = 46 * sf, y = r + 18 * sf) & optional Swap button
-        circle(MENU, 0, nullptr, sx + sw * 0.5f, sy + 64.0f * sf, 92.0f * sf);
-        if (swap_shown) circle(SWAP, 0, nullptr, sx + sw * 0.5f, sy + 172.0f * sf, 84.0f * sf);
     }
     apply_saved_positions();
 }
@@ -391,11 +387,11 @@ void stroke_poly(const std::vector<SDL_FPoint> &p, float t, SDL_FColor c, bool c
     for (int i = 0; i < count; i++) draw_seg(p[i], p[(i + 1) % n], t, c);
 }
 
-void draw_windroid_dpad(float d, uint32_t held, float sf) {
+void draw_windroid_dpad(float d, uint32_t held, float sf, float opa) {
     const float px = dpad_x * d, py = dpad_y * d;
     const float dr = dpad_r * d, off = 20.0f * sf * d, r4 = dr * 0.25f, r2 = dr * 0.5f;
     const float sw = std::max(1.5f, 16.0f * sf * d);
-    const SDL_FColor edge{1, 1, 1, 220.0f / 255.0f}, lit{1, 1, 1, 240.0f / 255.0f};
+    const SDL_FColor edge{1, 1, 1, (220.0f / 255.0f) * opa}, lit{1, 1, 1, (240.0f / 255.0f) * opa};
     auto draw_arrow = [&](uint32_t bit, const std::vector<SDL_FPoint> &pts) {
         const bool on = (held & bit) != 0;
         if (on) fill_poly(pts, lit);
@@ -450,7 +446,10 @@ void set_pip_hooks(int (*at)(float, float), void (*gesture)(int, int, float, flo
     pip_at = at;
     pip_gesture = gesture;
 }
-void gamepad(bool in_use) { hidden = in_use; }
+void gamepad(bool in_use) {
+    hidden = in_use;
+    if (in_use) fingers.clear();
+}
 void set_swap_shown(bool on) { swap_shown = on; }
 void reset() {
     pip_update(2);
@@ -498,18 +497,25 @@ bool handle_event(const SDL_Event &ev) {
     const float x = ev.tfinger.x * laid_w, y = ev.tfinger.y * laid_h;
     const SDL_FingerID id = ev.tfinger.fingerID;
     if (edit_mode) {
-        if (ev.type == SDL_EVENT_FINGER_DOWN) {
-            for (int i = 0; i < 5; i++) {
-                const SDL_FRect &b = ed_bar[i];
-                if (b.w > 0 && x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h) {
-                    if (i == 0) { g_settings.touch_scale = std::clamp(g_settings.touch_scale - 10, 50, 180); laid_touch_scale = -1; }
-                    else if (i == 1) { g_settings.touch_scale = std::clamp(g_settings.touch_scale + 10, 50, 180); laid_touch_scale = -1; }
-                    else if (i == 2) { g_settings.touch_opacity = std::clamp(g_settings.touch_opacity - 5, 15, 100); }
-                    else if (i == 3) { g_settings.touch_opacity = std::clamp(g_settings.touch_opacity + 5, 15, 100); }
-                    else if (i == 4) { set_editing(false); }
-                    return true;
-                }
+        auto in = [&](const SDL_FRect &b) { return b.w > 0 && x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h; };
+        auto apply_slider = [&](int which, float px) {
+            const SDL_FRect &b = which == 100 ? ed_size_bar : ed_op_bar;
+            const float t = std::clamp((px - b.x) / std::max(b.w, 1.0f), 0.0f, 1.0f);
+            if (which == 100) {
+                g_settings.touch_scale = (int)std::lround(50.0f + t * 130.0f);
+                laid_touch_scale = -1;
+            } else {
+                g_settings.touch_opacity = (int)std::lround(15.0f + t * 85.0f);
             }
+        };
+        if (ev.type == SDL_EVENT_FINGER_DOWN) {
+            if (in(ed_done_btn)) { set_editing(false); return true; }
+            if (in(ed_reset_btn)) { reset_layout(); return true; }
+            // Expand vertical touch target slightly on seekbars for easy dragging
+            SDL_FRect sb{ed_size_bar.x - 10, ed_size_bar.y - 12, ed_size_bar.w + 20, ed_size_bar.h + 24};
+            SDL_FRect ob{ed_op_bar.x - 10, ed_op_bar.y - 12, ed_op_bar.w + 20, ed_op_bar.h + 24};
+            if (in(sb)) { drag_slot = 100; drag_finger = id; apply_slider(100, x); return true; }
+            if (in(ob)) { drag_slot = 101; drag_finger = id; apply_slider(101, x); return true; }
             // Hit-test D-Pad cluster first when in Windroid landscape
             if (wf_landscape && std::hypot(x - dpad_x, y - dpad_y) <= dpad_r * 0.9f) {
                 drag_slot = 12;
@@ -536,7 +542,8 @@ bool handle_event(const SDL_Event &ev) {
             return true;
         }
         if (ev.type == SDL_EVENT_FINGER_MOTION && drag_slot >= 0 && id == drag_finger) {
-            move_slot_to(drag_slot, x + drag_ox, y + drag_oy);
+            if (drag_slot == 100 || drag_slot == 101) apply_slider(drag_slot, x);
+            else move_slot_to(drag_slot, x + drag_ox, y + drag_oy);
             return true;
         }
         if ((ev.type == SDL_EVENT_FINGER_UP || ev.type == SDL_EVENT_FINGER_CANCELED) && id == drag_finger) {
@@ -546,7 +553,21 @@ bool handle_event(const SDL_Event &ev) {
         return true;
     }
     if (ev.type == SDL_EVENT_FINGER_DOWN) {
-        hidden = false;
+        if (hidden) {
+            // Keep virtual controls hidden while a physical/Bluetooth gamepad is connected,
+            // but still pass touches through to the bottom screen.
+            int tx = 0, ty = 0;
+            if (bottom_at && bottom_at(x, y, tx, ty)) {
+                Finger f;
+                f.x = x;
+                f.y = y;
+                f.kind = SCREEN;
+                f.tx = tx;
+                f.ty = ty;
+                fingers[id] = f;
+            }
+            return true;
+        }
         Finger f;
         f.x = x;
         f.y = y;
@@ -650,7 +671,7 @@ void draw() {
     SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
     const float d = SDL_GetWindowPixelDensity(win), u = unit * d;
     const float sf = wf_scale;
-    const float opa = edit_mode ? 1.0f : (std::clamp(g_settings.touch_opacity, 15, 100) / 100.0f);
+    const float opa = std::clamp(g_settings.touch_opacity, 15, 100) / 100.0f;
     const float line = wf_landscape ? std::max(1.5f, 16.0f * sf * d) : std::max(1.0f, 0.045f * u);
     uint32_t held = 0;
     const Finger *pad_finger = nullptr, *pad2_finger = nullptr;
@@ -682,15 +703,20 @@ void draw() {
             const float kr = wf_landscape ? (r.w * 0.5f) * 0.44f : (right ? 0.36f : 0.55f) * u;
             const float travel = wf_landscape ? (r.w * 0.5f) * 0.65f : r.w / 2 - kr;
             const SDL_FRect k{r.x + r.w / 2 + vx * travel - kr, r.y + r.h / 2 + vy * travel - kr, 2 * kr, 2 * kr};
-            const SDL_FColor kf = pf ? SDL_FColor{1, 1, 1, right ? 210.0f / 255.0f : 230.0f / 255.0f} : stick_fill;
+            const SDL_FColor kf = pf ? SDL_FColor{1, 1, 1, (right ? 210.0f / 255.0f : 230.0f / 255.0f) * opa} : stick_fill;
             fill(k, kr, kf);
-            stroke(k, kr, stick_line, pf ? SDL_FColor{1, 1, 1, right ? 240.0f / 255.0f : 1.0f} : edge);
+            stroke(k, kr, stick_line, pf ? SDL_FColor{1, 1, 1, (right ? 240.0f / 255.0f : 1.0f) * opa} : edge);
             if (!wf_landscape && right && c.label) {
                 const text::Texture &t = label(c.label, std::round(0.32f * u));
-                SDL_SetTextureAlphaModFloat(t.tex, 0.85f);
+                const float ta = 0.85f * opa;
+                const Uint8 ch = (Uint8)std::lround(255.0f * ta);
+                SDL_SetTextureColorMod(t.tex, ch, ch, ch);
+                SDL_SetTextureAlphaModFloat(t.tex, ta);
                 const float kmx = k.x + k.w / 2, kmy = k.y + k.h / 2;
                 const SDL_FRect at{std::round(kmx - t.w / 2.0f), std::round(kmy - t.h / 2.0f), (float)t.w, (float)t.h};
                 SDL_RenderTexture(ren, t.tex, nullptr, &at);
+                SDL_SetTextureColorMod(t.tex, 255, 255, 255);
+                SDL_SetTextureAlphaModFloat(t.tex, 1.0f);
             }
             continue;
         }
@@ -707,9 +733,11 @@ void draw() {
             stroke(r, rad, line, on ? lit : edge);
         }
         const float mx = r.x + r.w / 2, my = r.y + r.h / 2;
-        const SDL_FColor fg = (wf_landscape && on && !is_menu) ? SDL_FColor{0, 0, 0, 1} : SDL_FColor{1, 1, 1, wf_landscape ? 220.0f / 255.0f : 0.8f};
+        const SDL_FColor fg = (wf_landscape && on && !is_menu)
+                                  ? SDL_FColor{0, 0, 0, opa}
+                                  : SDL_FColor{1, 1, 1, (wf_landscape ? 220.0f / 255.0f : 0.8f) * opa};
         if (c.kind == MENU) {  // three bars
-            const SDL_FColor mc = is_menu ? SDL_FColor{1.0f, 215.0f / 255.0f, 0.0f, 0.95f} : fg;
+            const SDL_FColor mc = is_menu ? SDL_FColor{1.0f, 215.0f / 255.0f, 0.0f, 0.95f * opa} : fg;
             const float bt = is_menu ? std::max(1.2f, 5.0f * sf * d) : 2 * line;
             for (int i = -1; i <= 1; i++) {
                 const SDL_FRect bar{mx - r.w * 0.24f, my + i * r.h * 0.17f - bt * 0.5f, r.w * 0.48f, bt};
@@ -736,63 +764,80 @@ void draw() {
             const float px = wf_landscape ? (c.round ? r.w * 0.42f : r.h * 0.56f)
                                           : (!c.round ? (c.label[1] ? 0.26f : 0.42f) * u : 0.46f * u);
             const text::Texture &t = label(c.label, std::round(px));
-            if (wf_landscape && on) SDL_SetTextureColorMod(t.tex, 0, 0, 0);
-            else SDL_SetTextureColorMod(t.tex, 255, 255, 255);
-            SDL_SetTextureAlphaModFloat(t.tex, wf_landscape ? (on ? 1.0f : 220.0f / 255.0f) : 0.85f);
+            const float ta = (wf_landscape ? (on ? 1.0f : 220.0f / 255.0f) : 0.85f) * opa;
+            const Uint8 ch = (wf_landscape && on) ? 0 : (Uint8)std::lround(255.0f * ta);
+            SDL_SetTextureColorMod(t.tex, ch, ch, ch);
+            SDL_SetTextureAlphaModFloat(t.tex, ta);
             const SDL_FRect at{std::round(mx - t.w / 2.0f), std::round(my - t.h / 2.0f), (float)t.w, (float)t.h};
             SDL_RenderTexture(ren, t.tex, nullptr, &at);
             SDL_SetTextureColorMod(t.tex, 255, 255, 255);
+            SDL_SetTextureAlphaModFloat(t.tex, 1.0f);
         }
     }
-    if (wf_landscape) draw_windroid_dpad(d, held, sf);
+    if (wf_landscape) draw_windroid_dpad(d, held, sf, opa);
     if (edit_mode) {
-        const SDL_FColor hl{1.0f, 0.84f, 0.0f, 0.85f}, hl_fill{1.0f, 0.84f, 0.0f, 0.14f};
+        const SDL_FColor hl{1.0f, 0.84f, 0.0f, 0.85f}, hl_fill{1.0f, 0.84f, 0.0f, 0.12f};
         for (const Control &c : controls) {
             const int slot = control_slot(c);
             if (slot < 0 || (wf_landscape && slot == 12)) continue;
             const SDL_FRect r{c.r.x * d, c.r.y * d, c.r.w * d, c.r.h * d};
             const float rad = c.round ? r.w * 0.5f : std::min(r.h * 0.5f, 32.0f * sf * d);
             fill(r, rad, hl_fill);
-            stroke(r, rad, std::max(1.5f, 2.5f * d), hl);
+            stroke(r, rad, std::max(1.5f, 2.2f * d), hl);
         }
         if (wf_landscape) {
             const float dr = dpad_r * 0.82f;
             const SDL_FRect r{(dpad_x - dr) * d, (dpad_y - dr) * d, dr * 2.0f * d, dr * 2.0f * d};
             fill(r, dr * d, hl_fill);
-            stroke(r, dr * d, std::max(1.5f, 2.5f * d), hl);
+            stroke(r, dr * d, std::max(1.5f, 2.2f * d), hl);
         }
-        // Compact top toolbar: Size- | Size+ | Op- | Op+ | Done
+        // Compact editor panel with two seekbars (Size & Opacity) + Reset / Done
         const float sx = laid_safe.x, sy = laid_safe.y, sw = laid_safe.w;
-        const float bh = 38.0f, bw = 88.0f, gap = 8.0f;
-        const float total_w = bw * 5 + gap * 4;
-        const float bx0 = sx + (sw - total_w) * 0.5f, by0 = sy + 10.0f;
-        char lbls[5][24];
-        snprintf(lbls[0], 24, "Size -");
-        snprintf(lbls[1], 24, "Size +");
-        snprintf(lbls[2], 24, "Op -");
-        snprintf(lbls[3], 24, "Op +");
-        snprintf(lbls[4], 24, "Done");
-        for (int i = 0; i < 5; i++) {
-            ed_bar[i] = {bx0 + i * (bw + gap), by0, bw, bh};
-            const SDL_FRect br{ed_bar[i].x * d, ed_bar[i].y * d, ed_bar[i].w * d, ed_bar[i].h * d};
-            fill(br, br.h * 0.5f, i == 4 ? SDL_FColor{0.18f, 0.62f, 0.28f, 0.94f} : SDL_FColor{0.08f, 0.08f, 0.10f, 0.88f});
-            stroke(br, br.h * 0.5f, std::max(1.2f, 1.8f * d), hl);
-            const text::Texture &t = label(lbls[i], std::round(13.0f * d));
+        const float pw = std::min(sw - 40.0f, 440.0f), ph = 112.0f;
+        const float px0 = sx + (sw - pw) * 0.5f, py0 = sy + 12.0f;
+        const SDL_FRect panel{px0 * d, py0 * d, pw * d, ph * d};
+        fill(panel, 12.0f * d, {0.06f, 0.06f, 0.08f, 0.88f});
+        stroke(panel, 12.0f * d, std::max(1.2f, 1.8f * d), hl);
+
+        auto draw_seekbar = [&](const SDL_FRect &bar_pt, float frac, const char *txt) {
+            const text::Texture &tl = label(txt, std::round(12.0f * d));
+            if (tl.tex) {
+                const SDL_FRect at{std::round(bar_pt.x * d), std::round((bar_pt.y - 17.0f) * d), (float)tl.w, (float)tl.h};
+                SDL_RenderTexture(ren, tl.tex, nullptr, &at);
+            }
+            const SDL_FRect tr{bar_pt.x * d, bar_pt.y * d, bar_pt.w * d, bar_pt.h * d};
+            fill(tr, tr.h * 0.5f, {0.25f, 0.26f, 0.30f, 0.95f});
+            const SDL_FRect fl{tr.x, tr.y, std::max(tr.h, tr.w * frac), tr.h};
+            fill(fl, tr.h * 0.5f, {1.0f, 0.84f, 0.0f, 0.95f});
+            const float kr = 11.0f * d;
+            const SDL_FRect kn{tr.x + tr.w * frac - kr, tr.y + tr.h * 0.5f - kr, kr * 2.0f, kr * 2.0f};
+            fill(kn, kr, {1, 1, 1, 1});
+            stroke(kn, kr, std::max(1.2f, 1.8f * d), hl);
+        };
+
+        const float bar_w = pw - 130.0f, bar_h = 8.0f;
+        ed_size_bar = {px0 + 18.0f, py0 + 30.0f, bar_w, bar_h};
+        ed_op_bar = {px0 + 18.0f, py0 + 78.0f, bar_w, bar_h};
+        char s_txt[32], o_txt[32];
+        snprintf(s_txt, sizeof s_txt, "Size: %d%%", g_settings.touch_scale);
+        snprintf(o_txt, sizeof o_txt, "Opacity: %d%%", g_settings.touch_opacity);
+        draw_seekbar(ed_size_bar, (g_settings.touch_scale - 50.0f) / 130.0f, s_txt);
+        draw_seekbar(ed_op_bar, (g_settings.touch_opacity - 15.0f) / 85.0f, o_txt);
+
+        ed_reset_btn = {px0 + pw - 96.0f, py0 + 18.0f, 80.0f, 34.0f};
+        ed_done_btn = {px0 + pw - 96.0f, py0 + 62.0f, 80.0f, 34.0f};
+        auto draw_btn = [&](const SDL_FRect &b_pt, SDL_FColor bg, const char *txt) {
+            const SDL_FRect br{b_pt.x * d, b_pt.y * d, b_pt.w * d, b_pt.h * d};
+            fill(br, br.h * 0.5f, bg);
+            stroke(br, br.h * 0.5f, std::max(1.2f, 1.6f * d), hl);
+            const text::Texture &t = label(txt, std::round(13.0f * d));
             if (t.tex) {
                 const SDL_FRect at{std::round(br.x + (br.w - t.w) * 0.5f), std::round(br.y + (br.h - t.h) * 0.5f), (float)t.w, (float)t.h};
                 SDL_RenderTexture(ren, t.tex, nullptr, &at);
             }
-        }
-        char info[64];
-        snprintf(info, sizeof info, "Size: %d%%   Opacity: %d%%   (drag controls)", g_settings.touch_scale, g_settings.touch_opacity);
-        const text::Texture &it = label(info, std::round(12.0f * d));
-        if (it.tex) {
-            const float iy = (by0 + bh + 6.0f) * d;
-            const SDL_FRect bg{(sx + sw * 0.5f) * d - it.w * 0.5f - 8.0f * d, iy - 2.0f * d, it.w + 16.0f * d, it.h + 4.0f * d};
-            fill(bg, bg.h * 0.5f, {0.06f, 0.06f, 0.08f, 0.78f});
-            const SDL_FRect at{std::round((sx + sw * 0.5f) * d - it.w * 0.5f), std::round(iy), (float)it.w, (float)it.h};
-            SDL_RenderTexture(ren, it.tex, nullptr, &at);
-        }
+        };
+        draw_btn(ed_reset_btn, {0.22f, 0.22f, 0.26f, 0.94f}, "Reset");
+        draw_btn(ed_done_btn, {0.18f, 0.62f, 0.28f, 0.96f}, "Done");
     }
     SDL_SetRenderLogicalPresentation(ren, lw, lh, mode);
 }

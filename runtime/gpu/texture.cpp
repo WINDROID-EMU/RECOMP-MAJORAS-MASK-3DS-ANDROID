@@ -151,7 +151,12 @@ void texcache_new_epoch() {
 }
 
 void texcache_trim() {
-    if (total_bytes < (256u << 20)) return;
+#ifdef __ANDROID__
+    constexpr size_t kLimit = 96u << 20;  // mobile memory budgets are tighter
+#else
+    constexpr size_t kLimit = 256u << 20;
+#endif
+    if (total_bytes < kLimit) return;
     raster_flush();  // (open batches hold entries)
     for (auto it = cache.begin(); it != cache.end();) {
         if (it->second->last_use + 2 < use_counter) {
