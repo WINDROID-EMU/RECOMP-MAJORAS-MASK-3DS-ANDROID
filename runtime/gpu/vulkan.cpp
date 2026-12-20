@@ -1592,8 +1592,9 @@ Pipe *get_pipeline(const DrawState &ds) {
         record_key(key);
         Pipe &p = *(pipe_cache[key] = std::make_unique<Pipe>());
         pstats.fresh++;
-        LOG("gpu vulkan: new pipeline %016llx (%u this session)%s\n", (unsigned long long)fnv64(key), pstats.fresh,
-            sync_shaders ? "" : ", compiling in the background");
+        if (g_stats)
+            LOG("gpu vulkan: new pipeline %016llx (%u this session)%s\n", (unsigned long long)fnv64(key), pstats.fresh,
+                sync_shaders ? "" : ", compiling in the background");
         if (!sync_shaders) {
             pipe_queue.push_front(key);
             start_workers();
@@ -2456,8 +2457,9 @@ VkPipeline build_vs_pipeline(const VsBlob &v) {
     shader_free(p);
     if (src.empty()) return VK_NULL_HANDLE;  // (not translatable: the CPU shades it)
     if (dump_shaders) LOG("gpu vulkan: vertex kernel:\n%s\n", src.c_str());
-    LOG("gpu vulkan: vs %016llx e%u spec=%d: shaderc start (%zu bytes)\n",
-        (unsigned long long)ph, v.entry, used_spec ? 1 : 0, src.size());
+    if (g_stats)
+        LOG("gpu vulkan: vs %016llx e%u spec=%d: shaderc start (%zu bytes)\n",
+            (unsigned long long)ph, v.entry, used_spec ? 1 : 0, src.size());
     const auto spv = compile_glsl(std::string(kVkVsCommonGLSL) + src, shaderc_compute_shader, "vertex kernel");
     const double t1 = now_ms();
 #ifdef __ANDROID__
@@ -2465,8 +2467,9 @@ VkPipeline build_vs_pipeline(const VsBlob &v) {
     // vertex kernels (~49k SPIR-V words), pinning vk-vertex-progs at 200% CPU. Let the CPU shade those few draws
     // while keeping all small specialized (spec=1) kernels on the GPU.
     if (!used_spec && spv.size() > 20000) {
-        LOG("gpu vulkan: vs %016llx e%u spec=0 skipped on Android (%zu spv words > 20000)\n",
-            (unsigned long long)ph, v.entry, spv.size());
+        if (g_stats)
+            LOG("gpu vulkan: vs %016llx e%u spec=0 skipped on Android (%zu spv words > 20000)\n",
+                (unsigned long long)ph, v.entry, spv.size());
         return VK_NULL_HANDLE;
     }
 #endif
@@ -2476,8 +2479,9 @@ VkPipeline build_vs_pipeline(const VsBlob &v) {
             (unsigned long long)ph, v.entry, used_spec ? 1 : 0, t1 - t0);
         return VK_NULL_HANDLE;
     }
-    LOG("gpu vulkan: vs %016llx e%u spec=%d: vkCreateComputePipelines start (shaderc %.1f ms, %zu spv words)\n",
-        (unsigned long long)ph, v.entry, used_spec ? 1 : 0, t1 - t0, spv.size());
+    if (g_stats)
+        LOG("gpu vulkan: vs %016llx e%u spec=%d: vkCreateComputePipelines start (shaderc %.1f ms, %zu spv words)\n",
+            (unsigned long long)ph, v.entry, used_spec ? 1 : 0, t1 - t0, spv.size());
     VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
     ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
     ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
@@ -2487,8 +2491,9 @@ VkPipeline build_vs_pipeline(const VsBlob &v) {
     VkPipeline ps = VK_NULL_HANDLE;
     if (vkCreateComputePipelines(dev, pcache, 1, &ci, nullptr, &ps) != VK_SUCCESS) ps = VK_NULL_HANDLE;
     const double t2 = now_ms();
-    LOG("gpu vulkan: vs %016llx e%u spec=%d: done (total %.1f ms, driver %.1f ms, ok=%d)\n",
-        (unsigned long long)ph, v.entry, used_spec ? 1 : 0, t2 - t0, t2 - t1, ps ? 1 : 0);
+    if (g_stats)
+        LOG("gpu vulkan: vs %016llx e%u spec=%d: done (total %.1f ms, driver %.1f ms, ok=%d)\n",
+            (unsigned long long)ph, v.entry, used_spec ? 1 : 0, t2 - t0, t2 - t1, ps ? 1 : 0);
     vkDestroyShaderModule(dev, m, nullptr);
     return ps;
 }
