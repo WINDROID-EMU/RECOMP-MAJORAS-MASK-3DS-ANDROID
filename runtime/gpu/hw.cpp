@@ -5,6 +5,7 @@
 #include <cstring>
 
 #include "gpu/pica.h"
+#include "gpu/vk_render_graph_backend.h"
 
 namespace gpu {
 
@@ -12,13 +13,15 @@ const HwBackend *g_hw = nullptr;
 
 __attribute__((weak)) const HwBackend *metal_backend() { return nullptr; }
 __attribute__((weak)) const HwBackend *vulkan_backend() { return nullptr; }
+__attribute__((weak)) const HwBackend *rg_backend() { return nullptr; }
 
 namespace {
 // settings given before a backend started, applied when one does
 int pending_filter = -1;
 bool clear_after_top = false, key_black_bottom = false;
 
-// GPU_BACKEND=metal|vulkan names one; otherwise the first built (Metal, then Vulkan)
+// GPU_BACKEND=metal|vulkan|render-graph names one; otherwise the first built
+// (Metal, then Vulkan, then Render Graph).
 bool wanted(const HwBackend *b) {
     const char *be = getenv("GPU_BACKEND");
     return b && (!be || !*be || strcmp(be, b->name) == 0);
@@ -31,7 +34,7 @@ bool hw_init() {
     tried = true;
     const char *be = getenv("GPU_BACKEND");
     if (be && strcmp(be, "sw") == 0) return false;
-    for (const HwBackend *b : {metal_backend(), vulkan_backend()}) {
+    for (const HwBackend *b : {metal_backend(), vulkan_backend(), rg_backend()}) {
         if (!wanted(b) || !b->init()) continue;
         g_hw = b;
         if (pending_filter >= 0) b->set_texture_filter(pending_filter);
