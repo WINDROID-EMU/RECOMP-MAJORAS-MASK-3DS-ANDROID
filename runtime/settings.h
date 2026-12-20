@@ -22,7 +22,7 @@ struct Settings {
     bool fullscreen2 = false;  // the bottom screen's window
     int geom[4] = {}, geom2[4] = {};  // window positions and sizes (x, y, w, h; w 0: not saved yet)
     int speed = 100;        // game speed in percent of the 3DS's (VBlank and audio clocks)
-    bool unlock_fps = true; // MM3D: unlock frame divisor (0x6a3a14: 2 -> 1) and swap limit (16 -> 8) for 60 FPS
+    bool unlock_fps = false; // MM3D: experimental 60 FPS unlock (off by default; can race queue f_001dd0d4)
     int volume = 100;       // percent
     bool show_fps = false;  // frame rate counter in the corner
     int aim_speed = 100;    // percent: aiming with the right stick and the mouse (games with an "aim" profile)
