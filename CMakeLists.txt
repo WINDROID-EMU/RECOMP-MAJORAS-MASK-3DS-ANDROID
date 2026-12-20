@@ -191,6 +191,15 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     set(METAL_RC 1)
   endif()
 endif()
+
+# Vulkan/shaderc availability (Linux/Android path): the game binary links shaderc, so
+# --emit-shaders can precompile pipelines.bin/vsprograms.bin to SPIR-V offline.
+if(RECOMP_VULKAN)
+  set(VULKAN_RC 0)
+else()
+  set(VULKAN_RC 1)
+endif()
+
 function(game_shaders name out)
   set(tid "*")
   if(EXISTS ${CMAKE_SOURCE_DIR}/data/${name}/info.json)
@@ -204,19 +213,38 @@ function(game_shaders name out)
   if(NOT lists)
     return()
   endif()
-  if(NOT METAL_RC EQUAL 0)
-    if(APPLE)
-      message(STATUS "No Metal compiler (xcrun metal): ${name}'s shaders will be compiled at run time")
-    endif()
+
+  # ---- Apple / Metal: compile to a metallib via xcrun metal
+  if(APPLE AND METAL_RC EQUAL 0)
+    get_filename_component(dir ${out} NAME_WE)
+    add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/${out}
+      COMMAND ${EMIT_GAME} --emit-shaders ${CMAKE_BINARY_DIR}/${dir} ${lists}
+      COMMAND ${CMAKE_COMMAND} -E env METAL_SDK=${METAL_SDK} sh ${CMAKE_SOURCE_DIR}/tools/build_metallib.sh ${CMAKE_BINARY_DIR}/${dir} ${CMAKE_BINARY_DIR}/${out}
+      DEPENDS ${EMIT_GAME} ${lists} ${CMAKE_SOURCE_DIR}/tools/build_metallib.sh
+      COMMENT "Precompiling ${name}'s Metal shaders")
+    add_custom_target(${dir} ALL DEPENDS ${CMAKE_BINARY_DIR}/${out})
     return()
   endif()
-  get_filename_component(dir ${out} NAME_WE)
-  add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/${out}
-    COMMAND ${EMIT_GAME} --emit-shaders ${CMAKE_BINARY_DIR}/${dir} ${lists}
-    COMMAND ${CMAKE_COMMAND} -E env METAL_SDK=${METAL_SDK} sh ${CMAKE_SOURCE_DIR}/tools/build_metallib.sh ${CMAKE_BINARY_DIR}/${dir} ${CMAKE_BINARY_DIR}/${out}
-    DEPENDS ${EMIT_GAME} ${lists} ${CMAKE_SOURCE_DIR}/tools/build_metallib.sh
-    COMMENT "Precompiling ${name}'s shaders")
-  add_custom_target(${dir} ALL DEPENDS ${CMAKE_BINARY_DIR}/${out})
+
+  # ---- Linux / Android / Vulkan: precompile SPIR-V offline with --emit-shaders
+  if(RECOMP_VULKAN AND VULKAN_RC EQUAL 0)
+    get_filename_component(dir ${out} NAME_WE)
+    set(stamp ${CMAKE_BINARY_DIR}/${dir}.shaders.stamp)
+    add_custom_command(OUTPUT ${stamp}
+      COMMAND ${CMAKE_COMMAND} -E remove -f ${stamp}
+      COMMAND ${EMIT_GAME} --emit-shaders ${CMAKE_BINARY_DIR}/${dir} ${lists}
+      COMMAND ${CMAKE_COMMAND} -E touch ${stamp}
+      DEPENDS ${EMIT_GAME} ${lists}
+      COMMENT "Precompiling ${name}'s Vulkan shaders")
+    add_custom_target(${dir} ALL DEPENDS ${stamp})
+    return()
+  endif()
+
+  if(APPLE)
+    message(STATUS "No Metal compiler (xcrun metal): ${name}'s shaders will be compiled at run time")
+  elseif(RECOMP_VULKAN)
+    message(STATUS "Vulkan backend: ${name}'s shaders will be compiled at run time")
+  endif()
 endfunction()
 set(RECOMP_GAMECODE_PREBUILT "" CACHE FILEPATH "Optional prebuilt static gamecode archive (.a) for GAME")
 if(GAMES)

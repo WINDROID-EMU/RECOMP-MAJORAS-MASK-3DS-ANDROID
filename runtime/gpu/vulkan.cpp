@@ -3688,6 +3688,79 @@ bool vk_get_display_image(int screen, const u32 **rgba, int *w, int *h) {
     return vk_get_display_image_for(addr, 0, screen ? 320 : 400, rgba, w, h);
 }
 
+// ---------------------------------------------------------------- offline shader precompilation (--emit-shaders)
+// Compiles every pipeline / vertex program in the given lists to SPIR-V and stores them in
+// <output_dir>/shadercache/spv/, so a fresh run finds them cached and never waits for shaderc.
+// No VkDevice is needed: only shaderc. Called from the build system before the game runs.
+//
+// Usage:
+//   <game> --emit-shaders <output_dir> <pipelines.bin> [vsprograms.bin]
+static int vulkan_emit_shaders(int argc, char **argv) {
+    if (argc < 2) {
+        LOG("gpu vulkan: --emit-shaders <output_dir> <pipelines.bin> [vsprograms.bin]\n");
+        return 1;
+    }
+    const std::string output_dir = argv[0];
+    g_save_base = output_dir;  // so spv_cache_path / compile_glsl write here
+    std::error_code ec;
+    std::filesystem::create_directories(output_dir + "/shadercache/spv", ec);
+    if (ec) {
+        LOG("gpu vulkan: --emit-shaders: cannot create %s/shadercache/spv: %s\n",
+            output_dir.c_str(), ec.message().c_str());
+        return 1;
+    }
+    u32 compiled = 0, skipped = 0, failed = 0;
+    auto compile_one = [&](const std::string &src, shaderc_shader_kind kind, const char *kind_name) {
+        const std::string cached = spv_cache_path(src, kind);
+        if (!cached.empty()) {
+            std::error_code e;
+            if (std::filesystem::exists(cached, e) && !e) { ++skipped; return; }
+        }
+        auto spv = compile_glsl(src, kind, kind_name);
+        if (spv.empty()) { ++failed; return; }
+        ++compiled;
+    };
+
+    // ---- fragment shader pipelines: each key -> a DrawState -> a GLSL fragment shader
+    const std::string pipes_path = argv[1];
+    if (argc >= 2 && std::filesystem::exists(pipes_path)) {
+        std::vector<std::string> keys = read_keys(pipes_path);
+        for (const auto &k : keys) {
+            const DrawState ds = decode_key(k);
+            const FsOptions fo{ShaderLang::GLSL, /*hw_logic_op=*/false, /*samples=*/1};
+            compile_one(gen_fs(ds, fo), shaderc_fragment_shader, "fragment shader");
+        }
+        LOG("gpu vulkan: --emit-shaders: %zu pipelines from %s\n", keys.size(), pipes_path.c_str());
+    } else {
+        LOG("gpu vulkan: --emit-shaders: pipelines.bin not found: %s\n", pipes_path.c_str());
+    }
+
+    // ---- vertex program kernels: each blob -> a GLSL compute shader
+    if (argc >= 3) {
+        const std::string vs_path = argv[2];
+        if (std::filesystem::exists(vs_path)) {
+            std::vector<std::string> blobs = read_blobs(vs_path, kVsMagic, kVsVersion);
+            for (const auto &b : blobs) {
+                VsBlob v;
+                if (!parse_vs_blob(b, v)) { ++failed; continue; }
+                ShaderProgram *p = shader_decode(v.code.data(), v.code_size, v.swz.data());
+                if (!p) { shader_free(p); ++failed; continue; }
+                std::string src = v.spec ? shader_glsl_spec(p, v.entry, v.sp.b, v.sp.iu) : std::string();
+                if (src.empty()) src = shader_glsl(p, v.entry);
+                shader_free(p);
+                if (src.empty()) { ++skipped; continue; }
+                compile_one(std::string(kVkVsCommonGLSL) + src, shaderc_compute_shader, "vertex kernel");
+            }
+            LOG("gpu vulkan: --emit-shaders: %zu vertex programs from %s\n", blobs.size(), vs_path.c_str());
+        } else {
+            LOG("gpu vulkan: --emit-shaders: vsprograms.bin not found: %s\n", vs_path.c_str());
+        }
+    }
+    LOG("gpu vulkan: --emit-shaders: done: compiled=%u cached=%u failed=%u dir=%s\n",
+        compiled, skipped, failed, output_dir.c_str());
+    return failed ? 1 : 0;
+}
+
 const HwBackend *vulkan_backend() {
     static const HwBackend b = {
         .name = "vulkan",
@@ -3719,7 +3792,7 @@ const HwBackend *vulkan_backend() {
         .texture_filter_name = vk_texture_filter_name,
         .set_clear_after_top_transfer = vk_set_clear_after_top_transfer,
         .set_key_black_bottom = vk_set_key_black_bottom,
-        .emit_shaders = nullptr,
+        .emit_shaders = vulkan_emit_shaders,
         .present_device = vk_present_device,
         .present_image_create = vk_present_image_create,
         .present_image_destroy = vk_present_image_destroy,

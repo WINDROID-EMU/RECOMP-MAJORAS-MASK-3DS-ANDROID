@@ -811,6 +811,19 @@ static void update_touch_layout() {
 }
 static profile::Focus auto_focus() { return g_settings.auto_focus ? profile::focus() : profile::FOCUS_NONE; }
 
+// MM3D (0004000000125600, with Project Restoration): SELECT opens the Items subscreen. Its grid with every
+// item is drawn on the bottom screen; the top one only shows the description of the item under the cursor
+// ("Deku Nut", ...). In a single-screen layout only the top screen is visible, so the menu appears to show a
+// single item instead of all of them. Show the bottom screen while that menu is open, then restore the choice.
+// game::ui::GetScreen(ScreenType::Items) lives at 0x656B10; ScreenContext (0x72F5BC) has active_screen at +8
+// and new_screen at +0xC (0 once the screen has finished opening).
+static bool mm3d_items_screen() {
+    if (g_game.program_id != 0x0004000000125600ull) return false;
+    const u32 items = r32(0x00656B10u);
+    if (!items || r32(0x0072F5C8u) != 0) return false;  // no menu, or it is still opening
+    return r32(0x0072F5C4u) == items;
+}
+
 // 0 top, 1 bottom
 static int focused_screen() {
     const profile::Focus f = auto_focus();
@@ -821,7 +834,9 @@ static int focused_screen() {
     int s = layout == 4 ? 1 : 0;
     if (f == profile::FOCUS_TOP || f == profile::FOCUS_BOTH || f == profile::FOCUS_PANEL) s = 0;
     if (f == profile::FOCUS_BOTTOM) s = 1;
-    return s ^ manual_flip;
+    s ^= manual_flip;
+    if (mm3d_items_screen()) s = 1;  // the item grid is on the bottom screen
+    return s;
 }
 
 // whether a screen's picture changed a lot since the last frame (40x30 cells of luminance)
