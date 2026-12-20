@@ -52,36 +52,83 @@ static bool rg_init() {
 }
 
 static void rg_flush(const RTConfig &rt, const MBatch &b) {
-    // Converte o MBatch em nós de render graph:
-    //
-    // 1. Recurso de cor (rt.color_addr) -> anexo de cor
-    // 2. Recurso de profundidade (rt.depth_addr) -> anexo de profundidade (opcional)
-    // 3. Para cada segmento (MSeg): um draw no passe
-    // 4. Texturas amostradas, uniformes, LUTs, samplers -> inputs do passe
-    // 5. Input attachment (binding 14) se fetch (blend programável)
-    //
-    // Depois: graph.bake(), graph.setup_frame(), graph.record(), submit.
     std::lock_guard<std::mutex> lk(g_rg_ctx.mtx);
     (void)rt;
-    (void)b;
 
     // Reinicia o grafo para este frame.
     g_rg_ctx.graph.reset_frame();
 
-    // TODO: criar recursos e passes aqui, usando:
-    //   g_rg_ctx.graph.begin_pass("draw_pass")
-    //   .color_attachment(...)
-    //   .depth_stencil_attachment(...)
-    //   .draw(ds, first, count, base_vertex, scissor)
-    //   .sampled_texture(...)
-    //   .input_attachment(...)
-    //   .uniform_buffer(...)
-    //   .build()
-    //
-    // Depois:
-    //   g_rg_ctx.graph.bake();
-    //   g_rg_ctx.graph.execute(cmd);
-    //   g_rg_ctx.graph.finish_frame();
+    if (b.empty()) return;
+
+    // Dimensões efetivas (com escala interna S).
+    u32 S = g_rg_ctx.graph.device() ? 1 : 1;  // TODO: obter escala real
+    u32 w = rt.w * S;
+    u32 h = rt.h * S;
+
+    // --- Recurso de cor (render target) ---
+    RgResource color_res;
+    color_res.name = "color_rt";
+    color_res.format = RgFormat::R8G8B8A8_UNORM;
+    color_res.width = w;
+    color_res.height = h;
+    color_res.samples = VK_SAMPLE_COUNT_1_BIT;
+    color_res.is_render_target = true;
+    color_res.guest_addr = rt.color_addr;
+    color_res.guest_w = rt.w;
+    color_res.guest_h = rt.h;
+    color_res.guest_fmt = rt.color_fmt;
+    ResourceId color_id = g_rg_ctx.graph.create_or_find_resource(color_res);
+
+    // --- Recurso de profundidade (opcional) ---
+    bool has_depth = rt.depth_addr && pptr(rt.depth_addr);
+    ResourceId depth_id = kInvalidResource;
+    if (has_depth) {
+        RgResource depth_res;
+        depth_res.name = "depth_rt";
+        depth_res.format = RgFormat::D32_SFLOAT_S8_UINT;
+        depth_res.width = w;
+        depth_res.height = h;
+        depth_res.samples = VK_SAMPLE_COUNT_1_BIT;
+        depth_res.is_render_target = true;
+        depth_res.guest_addr = rt.depth_addr;
+        depth_res.guest_w = rt.w;
+        depth_res.guest_h = rt.h;
+        depth_res.guest_fmt = rt.depth_fmt;
+        depth_id = g_rg_ctx.graph.create_or_find_resource(depth_res);
+    }
+
+    // --- Constrói o passe de desenho ---
+    PassBuilder pb = g_rg_ctx.graph.begin_pass("draw_pass");
+    pb.color_attachment(color_id, RgLoadOp::Load, RgStoreOp::Store, 0)
+      .extent(w, h, VK_SAMPLE_COUNT_1_BIT);
+
+    if (has_depth && depth_id != kInvalidResource) {
+        pb.depth_stencil_attachment(depth_id,
+                                    RgLoadOp::Load, RgLoadOp::Load,
+                                    RgStoreOp::Store, RgStoreOp::Store,
+                                    1.0f, 0);
+    }
+
+    // Para cada segmento (MSeg) do batch, adiciona um draw.
+    for (const MSeg &seg : b.segs) {
+        const DrawState *ds = seg.ds;
+        if (!ds || ds->skip || ds->gas || ds->shadow_mode) continue;
+
+        u32 scissor[4] = {0, 0, 0, 0};
+        // TODO: calcular scissor_rect(ds, rt, S, scissor) - hwshared.h:39
+
+        pb.draw(ds, seg.first, seg.count, 0, scissor)
+          .uniform_buffer(kInvalidResource);  // TODO: criar buffer de uniforms (Uni)
+    }
+
+    PassId pass_id = pb.build();
+
+    // --- Bake e grava ---
+    g_rg_ctx.graph.bake();
+
+    // TODO: obter VkCommandBuffer do Vulkan (rec() em vulkan.cpp) e chamar
+    // g_rg_ctx.graph.execute(cmd);
+    // g_rg_ctx.graph.finish_frame();
 }
 
 // ---------------------------------------------------------------- stubs restantes

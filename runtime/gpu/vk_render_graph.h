@@ -202,6 +202,10 @@ public:
     // Registra um passe já montado.
     PassId add_pass(RgPass pass);
 
+    // Resolve dependências, cria physical passes e render pass infos.
+    // Chame após declarar todos os passes/recursos.
+    void bake();
+
     // Executa o grafo: resolve barreiras, load/store ops, transições de layout.
     // Chamado no lugar de hw_flush(rt, mb) / vk_flush(rt, mb).
     void execute(VkCommandBuffer cmd);

@@ -238,8 +238,7 @@ void RenderGraph::bake_dependencies() {
         }
         if (node.depth_stencil.has_value() &&
             node.depth_stencil->texture < resources_.size()) {
-            resources_[node.depth_stencil->texture].writers.insert(
-                node.depth_stencil->texture);
+            resources_[node.depth_stencil->texture].writers.insert(p);
         }
     }
     // Primeiro/último uso.
@@ -266,7 +265,28 @@ void RenderGraph::bake_dependencies() {
                     r.last_use_pass = p;
             }
         }
+        if (passes_[p].color.texture < resources_.size()) {
+            auto &r = resources_[passes_[p].color.texture];
+            if (r.first_use_pass == kInvalidPass || p < r.first_use_pass)
+                r.first_use_pass = p;
+            if (r.last_use_pass == kInvalidPass || p > r.last_use_pass)
+                r.last_use_pass = p;
+        }
+        if (passes_[p].depth_stencil.has_value() &&
+            passes_[p].depth_stencil->texture < resources_.size()) {
+            auto &r = resources_[passes_[p].depth_stencil->texture];
+            if (r.first_use_pass == kInvalidPass || p < r.first_use_pass)
+                r.first_use_pass = p;
+            if (r.last_use_pass == kInvalidPass || p > r.last_use_pass)
+                r.last_use_pass = p;
+        }
     }
+}
+
+void RenderGraph::bake() {
+    bake_dependencies();
+    build_physical_passes();
+    build_render_pass_info();
 }
 
 void RenderGraph::build_physical_passes() {
