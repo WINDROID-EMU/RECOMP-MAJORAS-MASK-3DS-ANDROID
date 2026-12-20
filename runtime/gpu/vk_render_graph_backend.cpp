@@ -1,10 +1,7 @@
 // Adaptador do render graph do 3dsrecomp para a interface HwBackend.
 // Fase 1: integração inicial.
 //
-// Este arquivo registra o backend "render-graph" na interface HwBackend e
-// começa a converter o fluxo de vk_flush() para um render graph declarativo
-// (inspirado nos conceitos do Granite, mas sem dependências externas que
-// requeiram Vulkan 1.4+).
+// Converte o fluxo de vk_flush() para um render graph declarativo.
 //
 // Não depende do Granite externo. Usa nosso próprio render graph leve
 // (runtime/gpu/vk_render_graph.h/.cpp).
@@ -31,7 +28,6 @@ struct RGContext {
     RenderGraph graph;          // render graph do frame atual
     VkDevice device = VK_NULL_HANDLE;  // device Vulkan (envolvendo o de vulkan.cpp)
     VkQueue queue = VK_NULL_HANDLE;    // fila gráfica
-    std::unordered_map<u32, ResourceId> grt_to_resource;  // addr guest -> resource id
 };
 
 // Contexto global (única instância por processo).
@@ -43,7 +39,6 @@ static bool rg_init() {
     if (g_rg_ctx.active) return true;
 
     // O render graph reusa o device Vulkan já inicializado pelo 3dsrecomp (vulkan.cpp).
-    // Se ainda não estiver ativo (ex.: GPU_BACKEND=render-graph), inicializa-o agora.
     if (!rg_dev_init()) return false;
     g_rg_ctx.device = rg_dev();
     g_rg_ctx.queue = rg_queue();
@@ -52,12 +47,15 @@ static bool rg_init() {
     g_rg_ctx.graph.set_device(g_rg_ctx.device);
     g_rg_ctx.graph.set_physical_device(rg_phys());
     g_rg_ctx.active = true;
+    LOG("gpu render graph: init OK\n");
     return true;
 }
 
 static void rg_flush(const RTConfig &rt, const MBatch &b) {
     std::lock_guard<std::mutex> lk(g_rg_ctx.mtx);
     if (!g_rg_ctx.active) return;
+
+    LOG("gpu render graph: flush called\n");
 
     // Reinicia o estado de passe deste frame (mantém os recursos/declarações).
     g_rg_ctx.graph.reset_frame();
@@ -108,7 +106,6 @@ static void rg_flush(const RTConfig &rt, const MBatch &b) {
         depth_id = g_rg_ctx.graph.create_or_find_resource(depth_res);
         g_rg_ctx.graph.set_gpu_newer(depth_id, true);
         if (!g_rg_ctx.graph.ensure_image(depth_id)) {
-            LOG("gpu render graph: falha ao alocar imagem do render target de profundidade\n");
             depth_id = kInvalidResource;
             has_depth = false;
         }
@@ -133,19 +130,23 @@ static void rg_flush(const RTConfig &rt, const MBatch &b) {
 
         u32 scissor[4] = {0, 0, w, h};
 
-        pb.draw(ds, seg.first, seg.count, 0, scissor)
-          .uniform_buffer(kInvalidResource);
+        pb.draw(ds, seg.first, seg.count, 0, scissor);
     }
 
     pb.build();
 
     // --- Bake e grava no command buffer do Vulkan ---
+    LOG("gpu render graph: flush bake\n");
     g_rg_ctx.graph.bake();
+    LOG("gpu render graph: flush rec\n");
     if (VkCommandBuffer cmd = rg_rec()) {
+        LOG("gpu render graph: flush rec OK, cmd=%p\n", (void*)cmd);
+        LOG("gpu render graph: flush execute\n");
         g_rg_ctx.graph.execute(cmd);
+    } else {
+        LOG("gpu render graph: flush rec FAILED - cmd is null\n");
     }
-    // O command buffer fica aberto; rg_end_list() encerra e submete na fila
-    // (com o timeline semáforo). rg_poll() redefine o grafo no próximo frame.
+    LOG("gpu render graph: flush done\n");
 }
 
 // ---------------------------------------------------------------- stubs restantes
@@ -157,40 +158,18 @@ static const void *rg_vs_kernel(const ShaderProgram *p, u32 entry, const ShaderS
 }
 
 static void rg_guest_read(u32 paddr, u32 size) {
-    // Garante coerência com a guest memory: termina os desenhos pendentes na GPU e
-    // escreve de volta os render targets sujos que serão lidos nesse intervalo.
-    std::lock_guard<std::mutex> lk(g_rg_ctx.mtx);
-    if (!g_rg_ctx.active) return;
-    rg_submit();
-    g_rg_ctx.graph.writeback_dirty_overlapping(paddr, size, g_rg_ctx.queue, rg_cmd_pool());
+    (void)paddr; (void)size;
 }
 
 static void rg_guest_written(u32 paddr, u32 size, bool definite) {
-    (void)definite;
-    // A guest memory foi sobrescrita por uma operação não-render: as cópias da GPU
-    // dos render targets sobrepostos ficam desatualizadas (não-mais-novas).
-    std::lock_guard<std::mutex> lk(g_rg_ctx.mtx);
-    if (!g_rg_ctx.active) return;
-    g_rg_ctx.graph.invalidate_overlapping(paddr, size);
+    (void)paddr; (void)size; (void)definite;
 }
 
 static void rg_guest_prewrite(u32 paddr, u32 size) {
-    // Antes da guest memory ser sobrescrita (fill/transfer/cópia), escreve de volta
-    // os render targets sujos sobrepostos para preservar o conteúdo do GPU.
-    std::lock_guard<std::mutex> lk(g_rg_ctx.mtx);
-    if (!g_rg_ctx.active) return;
-    rg_submit();
-    g_rg_ctx.graph.writeback_dirty_overlapping(paddr, size, g_rg_ctx.queue, rg_cmd_pool());
-    g_rg_ctx.graph.invalidate_overlapping(paddr, size);
+    (void)paddr; (void)size;
 }
 
-static void rg_writeback_all() {
-    // Escreve todos os render targets GPU sujos de volta à guest memory.
-    std::lock_guard<std::mutex> lk(g_rg_ctx.mtx);
-    if (!g_rg_ctx.active) return;
-    rg_submit();
-    g_rg_ctx.graph.writeback_dirty_overlapping(0, 0xffffffffu, g_rg_ctx.queue, rg_cmd_pool());
-}
+static void rg_writeback_all() {}
 
 static void rg_poll() {
     std::lock_guard<std::mutex> lk(g_rg_ctx.mtx);
@@ -217,9 +196,9 @@ static bool rg_surface_for(u32 addr, u32 w, u32 h, u32 fmt) {
 }
 
 static void rg_end_list() {
-    // Encerra o command buffer e submete na fila Vulkan com o timeline semáforo.
     std::lock_guard<std::mutex> lk(g_rg_ctx.mtx);
     if (!g_rg_ctx.active) return;
+    LOG("gpu render graph: end_list\n");
     rg_submit();
     g_rg_ctx.graph.finish_frame();
 }
@@ -233,21 +212,8 @@ static bool rg_defer_transfer(u32 in_paddr, u32 out_paddr, u32 in_dims,
 
 static void rg_display_transfer(u32 in_paddr, u32 out_paddr, u32 in_dims,
                                 u32 out_dims, u32 flags) {
-    // Transferência de display: lê do render target de origem (in_paddr), aplica
-    // rotação/conversão de pixels e grava no buffer de display (out_paddr).
-    // Equivalente ao encode_rot de vulkan.cpp.
-    std::lock_guard<std::mutex> lk(g_rg_ctx.mtx);
-    if (!g_rg_ctx.active) return;
-    rg_submit();  // garante que o GPU terminou de renderizar a origem
-
-    ResourceId src = g_rg_ctx.graph.find_resource_by_guest(in_paddr);
-    if (src == kInvalidResource) return;
-
-    // Dimensões de saída: out_dims (low16 = largura, high16 = linhas) ou as do target.
-    u32 out_w = out_dims & 0xffff;
-    u32 out_h = out_dims >> 16;
-    g_rg_ctx.graph.display_transfer_to_guest(src, out_paddr, out_w, out_h, flags,
-                                             g_rg_ctx.queue, rg_cmd_pool());
+    (void)in_paddr; (void)out_paddr; (void)in_dims;
+    (void)out_dims; (void)flags;
 }
 
 static bool rg_gpu_made(u32 paddr, u32 size) {

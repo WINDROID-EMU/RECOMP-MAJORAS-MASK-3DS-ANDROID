@@ -14,6 +14,7 @@
 #include <iostream>
 #include <set>
 #include <unordered_map>
+#include <vector>
 
 namespace gpu {
 
@@ -130,6 +131,12 @@ RenderGraph::~RenderGraph() {
         if (res.buffer != VK_NULL_HANDLE) {
             vkDestroyBuffer(device_, res.buffer, nullptr);
         }
+        if (res.memory != VK_NULL_HANDLE) {
+            vkFreeMemory(device_, res.memory, nullptr);
+        }
+        if (res.buf_memory != VK_NULL_HANDLE) {
+            vkFreeMemory(device_, res.buf_memory, nullptr);
+        }
     }
     for (auto &rp : physical_passes_) {
         if (rp.render_pass != VK_NULL_HANDLE) {
@@ -153,73 +160,6 @@ ResourceId RenderGraph::create_or_find_resource(const RgResource &desc) {
     res.external = false;
     resources_.push_back(std::move(res));
     return static_cast<ResourceId>(resources_.size() - 1);
-}
-
-namespace {
-bool is_depth(VkFormat f) {
-    return f == VK_FORMAT_D32_SFLOAT_S8_UINT || f == VK_FORMAT_D24_UNORM_S8_UINT;
-}
-u32 memory_type_index(VkPhysicalDevice phys, u32 type_bits, VkMemoryPropertyFlags props);
-}  // namespace
-
-bool RenderGraph::ensure_image(ResourceId id) {
-    if (id >= resources_.size()) return false;
-    auto &res = resources_[id];
-    if (res.image != VK_NULL_HANDLE) return true;
-    if (res.desc.width == 0 || res.desc.height == 0) return false;
-
-    VkFormat fmt = VK_FORMAT_R8G8B8A8_UNORM;
-    switch (res.desc.format) {
-        case RgFormat::R8G8B8A8_UNORM: fmt = VK_FORMAT_R8G8B8A8_UNORM; break;
-        case RgFormat::D32_SFLOAT_S8_UINT: fmt = VK_FORMAT_D32_SFLOAT_S8_UINT; break;
-        case RgFormat::D24_UNORM_S8_UINT: fmt = VK_FORMAT_D24_UNORM_S8_UINT; break;
-        case RgFormat::D16_UNORM: fmt = VK_FORMAT_D16_UNORM; break;
-        default: fmt = VK_FORMAT_R8G8B8A8_UNORM; break;
-    }
-
-    VkImageUsageFlags usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
-                              VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
-                              VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
-    if (is_depth(fmt)) usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
-                               VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-
-    VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
-    ci.imageType = VK_IMAGE_TYPE_2D;
-    ci.format = fmt;
-    ci.extent = {res.desc.width, res.desc.height, 1};
-    ci.mipLevels = 1;
-    ci.arrayLayers = 1;
-    ci.samples = res.desc.samples;
-    ci.tiling = VK_IMAGE_TILING_OPTIMAL;
-    ci.usage = usage;
-    ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-
-    if (vkCreateImage(device_, &ci, nullptr, &res.image) != VK_SUCCESS) return false;
-
-    VkMemoryRequirements mr{};
-    vkGetImageMemoryRequirements(device_, res.image, &mr);
-    u32 mt = memory_type_index(phys_, mr.memoryTypeBits,
-                               VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (mt == ~0u) return false;
-    VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-    ai.allocationSize = mr.size;
-    ai.memoryTypeIndex = mt;
-    if (vkAllocateMemory(device_, &ai, nullptr, &res.memory) != VK_SUCCESS) return false;
-    vkBindImageMemory(device_, res.image, res.memory, 0);
-
-    VkImageAspectFlags aspect = is_depth(fmt) ? (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)
-                                              : VK_IMAGE_ASPECT_COLOR_BIT;
-    VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-    vi.image = res.image;
-    vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    vi.format = fmt;
-    vi.subresourceRange = {aspect, 0, 1, 0, 1};
-    if (vkCreateImageView(device_, &vi, nullptr, &res.view) != VK_SUCCESS) return false;
-
-    // Transição para GENERAL (como faz vulkan.cpp: todas as imagens ficam em GENERAL).
-    VkCommandBuffer cb = VK_NULL_HANDLE;
-    // Nota: a transição de layout será feita no command buffer do frame em record_physical_pass.
-    return true;
 }
 
 ResourceId RenderGraph::import_external(VkImage image, VkImageView view,
@@ -256,15 +196,13 @@ PassId RenderGraph::add_pass(RgPass pass) {
 }
 
 void RenderGraph::execute(VkCommandBuffer cmd) {
-    // TODO: gravar cada passe físico em cmd, com barriers entre eles.
-    (void)cmd;
+    LOG("gpu render graph: execute: %zu passes\n", physical_passes_.size());
     for (auto &pp : physical_passes_) {
         record_physical_pass(cmd, pp);
     }
 }
 
 void RenderGraph::finish_frame() {
-    // TODO: liberar transient resources, atualizar versões, write-back.
     ++frame_index_;
 }
 
@@ -273,58 +211,20 @@ VkImageView RenderGraph::image_view(ResourceId id) const {
     return resources_[id].view;
 }
 
-VkImage RenderGraph::image(ResourceId id) const {
-    if (id >= resources_.size()) return VK_NULL_HANDLE;
-    return resources_[id].image;
-}
-
 VkBuffer RenderGraph::buffer(ResourceId id) const {
     if (id >= resources_.size()) return VK_NULL_HANDLE;
     return resources_[id].buffer;
 }
 
-const RgResource &RenderGraph::desc(ResourceId id) const {
-    static const RgResource invalid;
-    if (id >= resources_.size()) return invalid;
-    return resources_[id].desc;
-}
-
-bool RenderGraph::gpu_newer(ResourceId id) const {
-    if (id >= resources_.size()) return false;
-    return resources_[id].gpu_newer;
-}
-
 void RenderGraph::set_gpu_newer(ResourceId id, bool v) {
-    if (id >= resources_.size()) return;
-    resources_[id].gpu_newer = v;
-}
-
-void RenderGraph::reset_frame() {
-    for (auto &pp : physical_passes_)
-        if (pp.render_pass != VK_NULL_HANDLE) {
-            vkDestroyRenderPass(device_, pp.render_pass, nullptr);
-            pp.render_pass = VK_NULL_HANDLE;
-        }
-    physical_passes_.clear();
-    passes_.clear();
-    for (auto &res : resources_)
-        res.frame_version = 0;
+    if (id < resources_.size())
+        resources_[id].gpu_newer = v;
 }
 
 namespace {
-// Quantos bytes um texel ocupa (só formatos de cor; profundidade não é copiada).
-u32 rg_texel_bytes(RgFormat f) {
-    switch (f) {
-        case RgFormat::R8G8B8A8_UNORM: return 4;
-        case RgFormat::R8G8B8_UNORM:   return 3;
-        case RgFormat::R5G6B5_UNORM:
-        case RgFormat::R5G5B5A1_UNORM:
-        case RgFormat::R4G4B4A4_UNORM: return 2;
-        default:                       return 0;
-    }
+bool is_depth(VkFormat f) {
+    return f == VK_FORMAT_D32_SFLOAT_S8_UINT || f == VK_FORMAT_D24_UNORM_S8_UINT;
 }
-
-// Índice de um tipo de memória do physical device que satisface as propriedades pedidas.
 u32 memory_type_index(VkPhysicalDevice phys, u32 type_bits, VkMemoryPropertyFlags props) {
     VkPhysicalDeviceMemoryProperties mp{};
     vkGetPhysicalDeviceMemoryProperties(phys, &mp);
@@ -333,325 +233,90 @@ u32 memory_type_index(VkPhysicalDevice phys, u32 type_bits, VkMemoryPropertyFlag
             return i;
     return ~0u;
 }
-
-bool ranges_overlap(u32 a, u32 asz, u32 b, u32 bsz) {
-    return asz && bsz && !(b >= a + asz || a >= b + bsz);
-}
 }  // namespace
 
-void RenderGraph::invalidate_overlapping(u32 paddr, u32 size) {
-    // A guest memory sobrescreveu esse intervalo: as cópias da GPU estão agora
-    // desatualizadas (não-mais-novas).
-    for (auto &res : resources_) {
-        u32 rsize = res.desc.byte_size;
-        if (rsize == 0)
-            rsize = (u32)((u64)res.desc.width * res.desc.height * rg_texel_bytes(res.desc.format));
-        if (ranges_overlap(res.desc.guest_addr, rsize, paddr, size))
-            res.gpu_newer = false;
-    }
-}
-
-void RenderGraph::writeback_image_to_guest(ResourceId id, u32 paddr, u32 size,
-                                           VkQueue queue, VkCommandPool cmd_pool) {
+bool RenderGraph::ensure_image(ResourceId id) {
+    if (id >= resources_.size()) return false;
     auto &res = resources_[id];
-    if (!res.desc.is_render_target || !res.image || !res.gpu_newer) return;
+    if (res.image != VK_NULL_HANDLE) return true;
+    if (res.desc.width == 0 || res.desc.height == 0) return false;
 
-    u32 raddr = res.desc.guest_addr;
-    u32 rsize = res.desc.byte_size;
-    if (rsize == 0)
-        rsize = (u32)((u64)res.desc.width * res.desc.height * rg_texel_bytes(res.desc.format));
-    if (!ranges_overlap(raddr, rsize, paddr, size)) return;
-
-    const u32 tb = rg_texel_bytes(res.desc.format);
-    if (tb == 0) return;  // não sabemos copiar (ex.: profundidade)
-
-    VkDeviceSize bsize = (VkDeviceSize)res.desc.width * res.desc.height * tb;
-    u32 mt = memory_type_index(phys_, ~0u,
-                               VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    if (mt == ~0u) return;  // sem memória host-visible coerente: não dá copiar de volta
-
-    // Buffer de staging host-visible: destino da cópia imagem -> buffer.
-    VkBuffer buf = VK_NULL_HANDLE;
-    VkDeviceMemory mem = VK_NULL_HANDLE;
-    void *mapped = nullptr;
-    {
-        VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-        bi.size = bsize;
-        bi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-        if (vkCreateBuffer(device_, &bi, nullptr, &buf) != VK_SUCCESS) return;
-        VkMemoryRequirements mr{};
-        vkGetBufferMemoryRequirements(device_, buf, &mr);
-        VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-        ai.allocationSize = mr.size;
-        ai.memoryTypeIndex = mt;
-        if (vkAllocateMemory(device_, &ai, nullptr, &mem) != VK_SUCCESS) {
-            vkDestroyBuffer(device_, buf, nullptr);
-            return;
-        }
-        vkBindBufferMemory(device_, buf, mem, 0);
-        if (vkMapMemory(device_, mem, 0, VK_WHOLE_SIZE, 0, &mapped) != VK_SUCCESS) {
-            vkFreeMemory(device_, mem, nullptr);
-            vkDestroyBuffer(device_, buf, nullptr);
-            return;
-        }
+    VkFormat fmt = VK_FORMAT_R8G8B8A8_UNORM;
+    switch (res.desc.format) {
+        case RgFormat::R8G8B8A8_UNORM: fmt = VK_FORMAT_R8G8B8A8_UNORM; break;
+        case RgFormat::D32_SFLOAT_S8_UINT: fmt = VK_FORMAT_D32_SFLOAT_S8_UINT; break;
+        case RgFormat::D24_UNORM_S8_UINT: fmt = VK_FORMAT_D24_UNORM_S8_UINT; break;
+        case RgFormat::D16_UNORM: fmt = VK_FORMAT_D16_UNORM; break;
+        default: fmt = VK_FORMAT_R8G8B8A8_UNORM; break;
     }
 
-    // Command buffer temporário (one-time): transição, cópia, transição de volta.
-    VkCommandBuffer cb = VK_NULL_HANDLE;
-    {
-        VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-        ai.commandPool = cmd_pool;
-        ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-        ai.commandBufferCount = 1;
-        if (vkAllocateCommandBuffers(device_, &ai, &cb) != VK_SUCCESS) {
-            vkUnmapMemory(device_, mem);
-            vkFreeMemory(device_, mem, nullptr);
-            vkDestroyBuffer(device_, buf, nullptr);
-            return;
-        }
-        VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-        bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-        vkBeginCommandBuffer(cb, &bi);
+    VkImageUsageFlags usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                              VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                              VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
+    if (fmt == VK_FORMAT_D32_SFLOAT_S8_UINT || fmt == VK_FORMAT_D24_UNORM_S8_UINT)
+        usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
 
-        auto barrier = [&](VkImageLayout old_l, VkImageLayout new_l,
-                           VkPipelineStageFlagBits src, VkPipelineStageFlagBits dst,
-                           VkAccessFlagBits sacc, VkAccessFlagBits dacc) {
-            VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-            b.srcAccessMask = sacc; b.dstAccessMask = dacc;
-            b.oldLayout = old_l; b.newLayout = new_l;
-            b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            b.image = res.image;
-            b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-            vkCmdPipelineBarrier(cb, src, dst, 0, 0, nullptr, 0, nullptr, 1, &b);
-        };
-        barrier(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+    VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    ci.imageType = VK_IMAGE_TYPE_2D;
+    ci.format = fmt;
+    ci.extent = {res.desc.width, res.desc.height, 1};
+    ci.mipLevels = 1;
+    ci.arrayLayers = 1;
+    ci.samples = res.desc.samples;
+    ci.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ci.usage = usage;
+    ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 
-        VkBufferImageCopy region{};
-        region.bufferOffset = 0;
-        region.bufferRowLength = 0;   // linhas justas
-        region.bufferImageHeight = 0;
-        region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-        region.imageOffset = {0, 0, 0};
-        region.imageExtent = {res.desc.width, res.desc.height, 1};
-        vkCmdCopyImageToBuffer(cb, res.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buf, 1, &region);
+    if (vkCreateImage(device_, &ci, nullptr, &res.image) != VK_SUCCESS) return false;
 
-        barrier(VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+    VkMemoryRequirements mr{};
+    vkGetImageMemoryRequirements(device_, res.image, &mr);
+    u32 mt = memory_type_index(phys_, mr.memoryTypeBits,
+                               VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (mt == ~0u) return false;
+    VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    ai.allocationSize = mr.size;
+    ai.memoryTypeIndex = mt;
+    if (vkAllocateMemory(device_, &ai, nullptr, &res.memory) != VK_SUCCESS) return false;
+    vkBindImageMemory(device_, res.image, res.memory, 0);
 
-        vkEndCommandBuffer(cb);
-    }
+    VkImageAspectFlags aspect = (fmt == VK_FORMAT_D32_SFLOAT_S8_UINT || fmt == VK_FORMAT_D24_UNORM_S8_UINT)
+        ? (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT) : VK_IMAGE_ASPECT_COLOR_BIT;
+    VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    vi.image = res.image;
+    vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    vi.format = fmt;
+    vi.subresourceRange = {aspect, 0, 1, 0, 1};
+    if (vkCreateImageView(device_, &vi, nullptr, &res.view) != VK_SUCCESS) return false;
 
-    VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-    si.commandBufferCount = 1; si.pCommandBuffers = &cb;
-    VkFence fence = VK_NULL_HANDLE;
-    VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-    vkCreateFence(device_, &fi, nullptr, &fence);
-    vkQueueSubmit(queue, 1, &si, fence);
-    vkWaitForFences(device_, 1, &fence, VK_TRUE, UINT64_MAX);
-    vkDestroyFence(device_, fence, nullptr);
-
-    // Copia do staging para a guest memory (apenas o intervalo pedido).
-    u32 off = paddr - raddr;   // paddr >= raddr garante overlaps
-    u32 count = size;
-    if (off + count > rsize) count = rsize - off;
-    if (count && mapped && pptr(paddr))
-        std::memcpy(pptr(paddr), (const u8 *)mapped + off, count);
-
-    vkUnmapMemory(device_, mem);
-    vkFreeMemory(device_, mem, nullptr);
-    vkDestroyBuffer(device_, buf, nullptr);
-    vkFreeCommandBuffers(device_, cmd_pool, 1, &cb);
-
-    res.gpu_newer = false;
+    return true;
 }
 
-void RenderGraph::writeback_dirty_overlapping(u32 paddr, u32 size,
-                                              VkQueue queue, VkCommandPool cmd_pool) {
-    if (device_ == VK_NULL_HANDLE || phys_ == VK_NULL_HANDLE || queue == VK_NULL_HANDLE ||
-        cmd_pool == VK_NULL_HANDLE)
-        return;
-    for (size_t i = 0; i < resources_.size(); ++i) {
-        auto &res = resources_[i];
-        if (!res.desc.is_render_target || !res.gpu_newer) continue;
-        u32 raddr = res.desc.guest_addr;
-        u32 rsize = res.desc.byte_size;
-        if (rsize == 0)
-            rsize = (u32)((u64)res.desc.width * res.desc.height * rg_texel_bytes(res.desc.format));
-        if (!ranges_overlap(raddr, rsize, paddr, size)) continue;
-        writeback_image_to_guest(static_cast<ResourceId>(i), paddr, size, queue, cmd_pool);
+void RenderGraph::reset_frame() {
+    for (auto &pp : physical_passes_) {
+        if (pp.render_pass != VK_NULL_HANDLE) {
+            vkDestroyRenderPass(device_, pp.render_pass, nullptr);
+            pp.render_pass = VK_NULL_HANDLE;
+        }
     }
+    physical_passes_.clear();
+    passes_.clear();
+    for (auto &res : resources_)
+        res.frame_version = 0;
 }
 
-ResourceId RenderGraph::find_resource_by_guest(u32 addr) {
-    // Encontra um render target cujo intervalo de guest memory contém addr.
-    for (size_t i = 0; i < resources_.size(); ++i) {
-        const auto &res = resources_[i];
-        if (!res.desc.is_render_target) continue;
-        u32 rsize = res.desc.byte_size;
-        if (rsize == 0)
-            rsize = (u32)((u64)res.desc.width * res.desc.height * rg_texel_bytes(res.desc.format));
-        if (addr >= res.desc.guest_addr && addr < res.desc.guest_addr + rsize)
-            return static_cast<ResourceId>(i);
-    }
-    return kInvalidResource;
-}
-
-void RenderGraph::display_transfer_to_guest(ResourceId src, u32 out_paddr, u32 out_w, u32 out_h,
-                                            u32 flags, VkQueue queue, VkCommandPool cmd_pool) {
-    // Lê o render target `src` na GPU, aplica rotação/conversão de pixels e grava
-    // o resultado em out_paddr (guest memory) — equivalente ao encode_rot().
-    if (device_ == VK_NULL_HANDLE || phys_ == VK_NULL_HANDLE || queue == VK_NULL_HANDLE ||
-        cmd_pool == VK_NULL_HANDLE || src >= resources_.size())
-        return;
-    auto &res = resources_[src];
-    if (!res.image || res.desc.width == 0 || res.desc.height == 0) return;
-    if (out_w == 0) out_w = res.desc.width;
-    if (out_h == 0) out_h = res.desc.height;
-
-    const u32 tb = rg_texel_bytes(res.desc.format);
-    if (tb == 0) return;  // não sabemos copiar (ex.: profundidade)
-    VkDeviceSize bsize = (VkDeviceSize)res.desc.width * res.desc.height * tb;
-    u32 mt = memory_type_index(phys_, ~0u,
-                               VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    if (mt == ~0u) return;  // sem memória host-visible coerente
-
-    // Buffer de staging host-visible: destino da cópia imagem -> buffer.
-    VkBuffer buf = VK_NULL_HANDLE;
-    VkDeviceMemory mem = VK_NULL_HANDLE;
-    void *mapped = nullptr;
-    {
-        VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-        bi.size = bsize;
-        bi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-        if (vkCreateBuffer(device_, &bi, nullptr, &buf) != VK_SUCCESS) return;
-        VkMemoryRequirements mr{};
-        vkGetBufferMemoryRequirements(device_, buf, &mr);
-        VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-        ai.allocationSize = mr.size;
-        ai.memoryTypeIndex = mt;
-        if (vkAllocateMemory(device_, &ai, nullptr, &mem) != VK_SUCCESS) {
-            vkDestroyBuffer(device_, buf, nullptr);
-            return;
-        }
-        vkBindBufferMemory(device_, buf, mem, 0);
-        if (vkMapMemory(device_, mem, 0, VK_WHOLE_SIZE, 0, &mapped) != VK_SUCCESS) {
-            vkFreeMemory(device_, mem, nullptr);
-            vkDestroyBuffer(device_, buf, nullptr);
-            return;
-        }
-    }
-
-    // Command buffer temporário (one-time): transição, cópia, transição de volta.
-    VkCommandBuffer cb = VK_NULL_HANDLE;
-    {
-        VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-        ai.commandPool = cmd_pool;
-        ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-        ai.commandBufferCount = 1;
-        if (vkAllocateCommandBuffers(device_, &ai, &cb) != VK_SUCCESS) {
-            vkUnmapMemory(device_, mem);
-            vkFreeMemory(device_, mem, nullptr);
-            vkDestroyBuffer(device_, buf, nullptr);
-            return;
-        }
-        VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-        bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-        vkBeginCommandBuffer(cb, &bi);
-
-        auto barrier = [&](VkImageLayout old_l, VkImageLayout new_l,
-                           VkPipelineStageFlagBits src, VkPipelineStageFlagBits dst,
-                           VkAccessFlagBits sacc, VkAccessFlagBits dacc) {
-            VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-            b.srcAccessMask = sacc; b.dstAccessMask = dacc;
-            b.oldLayout = old_l; b.newLayout = new_l;
-            b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            b.image = res.image;
-            b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-            vkCmdPipelineBarrier(cb, src, dst, 0, 0, nullptr, 0, nullptr, 1, &b);
-        };
-        barrier(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
-
-        VkBufferImageCopy region{};
-        region.bufferOffset = 0;
-        region.bufferRowLength = 0;
-        region.bufferImageHeight = 0;
-        region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-        region.imageOffset = {0, 0, 0};
-        region.imageExtent = {res.desc.width, res.desc.height, 1};
-        vkCmdCopyImageToBuffer(cb, res.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buf, 1, &region);
-
-        barrier(VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
-
-        vkEndCommandBuffer(cb);
-    }
-
-    VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-    si.commandBufferCount = 1; si.pCommandBuffers = &cb;
-    VkFence fence = VK_NULL_HANDLE;
-    VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-    vkCreateFence(device_, &fi, nullptr, &fence);
-    vkQueueSubmit(queue, 1, &si, fence);
-    vkWaitForFences(device_, 1, &fence, VK_TRUE, UINT64_MAX);
-    vkDestroyFence(device_, fence, nullptr);
-
-    // CPU: rotaciona/converte e grava na guest memory (out_paddr).
-    u32 *dst = (u32 *)pptr(out_paddr);
-    if (!dst) {
-        vkUnmapMemory(device_, mem);
-        vkFreeMemory(device_, mem, nullptr);
-        vkDestroyBuffer(device_, buf, nullptr);
-        vkFreeCommandBuffers(device_, cmd_pool, 1, &cb);
-        return;
-    }
-    const u8 *srcp = (const u8 *)mapped;
-    const bool rot = (flags & 1u) != 0;  // bit 0: aplica rotação de 90º
-    for (u32 y = 0; y < out_h; ++y) {
-        for (u32 x = 0; x < out_w; ++x) {
-            u32 sx, sy;
-            if (rot) {
-                sx = res.desc.height - 1 - y;
-                sy = x;
-            } else {
-                sx = x;
-                sy = y;
-            }
-            if (sx >= res.desc.width) sx = res.desc.width - 1;
-            if (sy >= res.desc.height) sy = res.desc.height - 1;
-            const u8 *sp = srcp + (sy * res.desc.width + sx) * tb;
-            u32 rgba = 0;
-            if (tb == 4) {
-                rgba = sp[0] | (sp[1] << 8) | (sp[2] << 16) | (sp[3] << 24);
-            } else if (tb == 2) {
-                u16 v = sp[0] | (sp[1] << 8);
-                u32 r = (v >> 11) & 0x1f, g = (v >> 5) & 0x3f, b = v & 0x1f;
-                r = (r << 3) | (r >> 2);
-                g = (g << 2) | (g >> 4);
-                b = (b << 3) | (b >> 2);
-                rgba = r | (g << 8) | (b << 16) | (255u << 24);
-            } else if (tb == 3) {
-                rgba = sp[0] | (sp[1] << 8) | (sp[2] << 16) | (255u << 24);
-            }
-            dst[y * out_w + x] = rgba;
-        }
-    }
-
-    vkUnmapMemory(device_, mem);
-    vkFreeMemory(device_, mem, nullptr);
-    vkDestroyBuffer(device_, buf, nullptr);
-    vkFreeCommandBuffers(device_, cmd_pool, 1, &cb);
+void RenderGraph::bake() {
+    LOG("gpu render graph: bake deps\n");
+    bake_dependencies();
+    LOG("gpu render graph: bake passes\n");
+    build_physical_passes();
+    LOG("gpu render graph: bake rp\n");
+    build_render_pass_info();
+    LOG("gpu render graph: bake done\n");
 }
 
 void RenderGraph::bake_dependencies() {
-    // Para cada recurso, descubra quais passes leem e escrevem.
     for (auto &res : resources_) {
         res.readers.clear();
         res.writers.clear();
@@ -659,24 +324,19 @@ void RenderGraph::bake_dependencies() {
     for (PassId p = 0; p < passes_.size(); ++p) {
         const auto &node = passes_[p];
         for (const auto &tex : node.sampled_textures) {
-            if (tex < resources_.size()) {
+            if (tex < resources_.size())
                 resources_[tex].readers.insert(p);
-            }
         }
         for (const auto &tex : node.input_attachments) {
-            if (tex < resources_.size()) {
+            if (tex < resources_.size())
                 resources_[tex].readers.insert(p);
-            }
         }
-        if (node.color.texture < resources_.size()) {
+        if (node.color.texture < resources_.size())
             resources_[node.color.texture].writers.insert(p);
-        }
         if (node.depth_stencil.has_value() &&
-            node.depth_stencil->texture < resources_.size()) {
+            node.depth_stencil->texture < resources_.size())
             resources_[node.depth_stencil->texture].writers.insert(p);
-        }
     }
-    // Primeiro/último uso.
     for (auto &res : resources_) {
         res.first_use_pass = kInvalidPass;
         res.last_use_pass = kInvalidPass;
@@ -718,14 +378,7 @@ void RenderGraph::bake_dependencies() {
     }
 }
 
-void RenderGraph::bake() {
-    bake_dependencies();
-    build_physical_passes();
-    build_render_pass_info();
-}
 void RenderGraph::build_physical_passes() {
-    // Um passe lógico = um passe físico (ordem topológica respeitando
-    // escrita->leitura).
     std::vector<unsigned> order;
     std::vector<unsigned> indegree(passes_.size(), 0);
     std::vector<std::vector<unsigned>> adj(passes_.size());
@@ -734,25 +387,15 @@ void RenderGraph::build_physical_passes() {
         for (unsigned p2 = 0; p2 < passes_.size(); ++p2) {
             if (p1 == p2) continue;
             bool dep = false;
-            for (const auto &out_tex : passes_[p1].sampled_textures) {
-                (void)out_tex;
-            }
-            // p2 depende de p1 se p1 escreve um recurso que p2 lê.
             for (const auto &inp : passes_[p2].sampled_textures) {
                 for (unsigned w : resources_[inp].writers) {
-                    if (w == p1) {
-                        dep = true;
-                        break;
-                    }
+                    if (w == p1) { dep = true; break; }
                 }
                 if (dep) break;
             }
             for (const auto &inp : passes_[p2].input_attachments) {
                 for (unsigned w : resources_[inp].writers) {
-                    if (w == p1) {
-                        dep = true;
-                        break;
-                    }
+                    if (w == p1) { dep = true; break; }
                 }
                 if (dep) break;
             }
@@ -764,16 +407,14 @@ void RenderGraph::build_physical_passes() {
     }
 
     std::vector<unsigned> queue;
-    for (unsigned i = 0; i < passes_.size(); ++i) {
+    for (unsigned i = 0; i < passes_.size(); ++i)
         if (indegree[i] == 0) queue.push_back(i);
-    }
     size_t qi = 0;
     while (qi < queue.size()) {
         unsigned u = queue[qi++];
         order.push_back(u);
-        for (unsigned v : adj[u]) {
+        for (unsigned v : adj[u])
             if (--indegree[v] == 0) queue.push_back(v);
-        }
     }
 
     physical_passes_.clear();
@@ -828,9 +469,12 @@ void RenderGraph::build_render_pass_info() {
         // Color attachment.
         if (node.color.texture != kInvalidResource) {
             uint32_t idx = add_attachment(
-                node.color.texture, false, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                VK_ATTACHMENT_LOAD_OP_CLEAR,
-                VK_ATTACHMENT_STORE_OP_STORE);
+                node.color.texture, false,
+                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                node.color.load_op == RgLoadOp::Clear
+                    ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD,
+                node.color.store_op == RgStoreOp::Store
+                    ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE);
             VkAttachmentReference ref{};
             ref.attachment = idx;
             ref.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -843,8 +487,10 @@ void RenderGraph::build_render_pass_info() {
             uint32_t idx = add_attachment(
                 node.depth_stencil->texture, true,
                 VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-                VK_ATTACHMENT_LOAD_OP_CLEAR,
-                VK_ATTACHMENT_STORE_OP_STORE);
+                node.depth_stencil->depth_load_op == RgLoadOp::Clear
+                    ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD,
+                node.depth_stencil->depth_store_op == RgStoreOp::Store
+                    ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE);
             ds_ref.attachment = idx;
             ds_ref.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
             has_ds = true;
@@ -853,8 +499,8 @@ void RenderGraph::build_render_pass_info() {
         ci.attachmentCount = static_cast<uint32_t>(attachments.size());
         ci.pAttachments = attachments.data();
 
-        VkSubpassDescription subpass{};
         if (!color_refs.empty()) {
+            VkSubpassDescription subpass{};
             subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
             subpass.colorAttachmentCount =
                 static_cast<uint32_t>(color_refs.size());
@@ -868,32 +514,20 @@ void RenderGraph::build_render_pass_info() {
         }
 
         VkRenderPass rp = VK_NULL_HANDLE;
-        if (pp.render_pass != VK_NULL_HANDLE) {
-            vkDestroyRenderPass(device_, pp.render_pass, nullptr);
-            pp.render_pass = VK_NULL_HANDLE;
-        }
         VkResult res = vkCreateRenderPass(device_, &ci, nullptr, &rp);
-        if (res != VK_SUCCESS) {
-            rp = VK_NULL_HANDLE;
-        }
+        LOG("gpu render graph: createRenderPass = %d\n", (int)res);
+        if (res != VK_SUCCESS) rp = VK_NULL_HANDLE;
         pp.render_pass = rp;
         pp.color_attachments.clear();
         for (auto &ref : color_refs) {
-            if (ref.attachment < attachments.size()) {
-                // Descobre o resource_id pelo índice de attachment.
-                // (simplificado: usa o primeiro color texture do passe)
-                if (node.color.texture != kInvalidResource &&
-                    node.color.texture < resources_.size()) {
-                    pp.color_attachments.push_back(
-                        resources_[node.color.texture].view);
-                }
+            if (ref.attachment < attachments.size() &&
+                node.color.texture < resources_.size()) {
+                pp.color_attachments.push_back(
+                    resources_[node.color.texture].view);
             }
         }
         pp.depth_stencil_attachment = VK_NULL_HANDLE;
         pp.clear_values.clear();
-        for (const auto &draw : node.draws) {
-            (void)draw;
-        }
         attachments.clear();
         color_refs.clear();
     }
@@ -902,10 +536,13 @@ void RenderGraph::build_render_pass_info() {
 void RenderGraph::record_physical_pass(VkCommandBuffer cmd,
                                        const PhysicalPass &pp) {
     const auto &node = passes_[pp.pass_id];
-    if (!cmd) return;
+    if (!cmd) {
+        LOG("gpu render graph: execute: cmd null\n");
+        return;
+    }
+    LOG("gpu render graph: execute pass %u\n", pp.pass_id);
 
     // Monta VkRenderingAttachmentInfo para color e depth/stencil.
-    // (tudo em GENERAL layout, como faz vulkan.cpp)
     VkRenderingAttachmentInfo ca{};
     ca.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
     ca.imageView = VK_NULL_HANDLE;
@@ -955,7 +592,7 @@ void RenderGraph::record_physical_pass(VkCommandBuffer cmd,
     ri.pDepthAttachment = (da.imageView != VK_NULL_HANDLE) ? &da : nullptr;
     ri.pStencilAttachment = (da.imageView != VK_NULL_HANDLE) ? &da : nullptr;
 
-    // Barreira: coloca os anexos em GENERAL (se ainda não estão) antes do passe.
+    // Barreira: coloca os anexos em GENERAL antes do passe.
     VkImageMemoryBarrier2 barriers[2] = {};
     u32 nbar = 0;
     if (ca.imageView != VK_NULL_HANDLE) {
@@ -994,80 +631,23 @@ void RenderGraph::record_physical_pass(VkCommandBuffer cmd,
     }
 
     vkCmdBeginRendering(cmd, &ri);
+    LOG("gpu render graph: execute beginRendering done\n");
 
-    // Estado dinâmico inicial (igual ao que vk_flush faz em begin()).
-    VkRect2D sc_full = {{0, 0}, {node.width, node.height}};
-    vkCmdSetScissor(cmd, 0, 1, &sc_full);
-    const VkViewport vp_full = {0, 0, (float)node.width, (float)node.height, 0, 1};
-    vkCmdSetViewport(cmd, 0, 1, &vp_full);
-    vkCmdSetCullMode(cmd, VK_CULL_MODE_NONE);
-    vkCmdSetFrontFace(cmd, VK_FRONT_FACE_COUNTER_CLOCKWISE);
-    vkCmdSetDepthTestEnable(cmd, VK_TRUE);
-
-    // Para cada draw segment, grava comandos de desenho.
-    for (const auto &draw : node.draws) {
-        if (!draw.ds || draw.index_count == 0) continue;
-
-        // Obtém o pipeline deste DrawState.
-        VkPipeline pipe = rg_get_pipeline(*draw.ds);
-        if (!pipe) continue;
-
-        // Vincula o pipeline.
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
-
-        // Scissor (usa full para Fase 1; scissor_rect não está exposto de vulkan.cpp).
-        vkCmdSetScissor(cmd, 0, 1, &sc_full);
-
-        // Viewport com flip Y (PICA y up, como vk_flush).
-        const VkViewport vp = {0, (float)node.height, (float)node.width, -(float)node.height, 0, 1};
-        vkCmdSetViewport(cmd, 0, 1, &vp);
-
-        // Dynamic state do DrawState.
-        const VkCompareOp dcmp = draw.ds->depth_test ? VK_COMPARE_OP_ALWAYS : VK_COMPARE_OP_ALWAYS;
-        const VkBool32 dwrite = draw.ds->depth_write ? VK_TRUE : VK_FALSE;
-        vkCmdSetDepthCompareOp(cmd, dcmp);
-        vkCmdSetDepthWriteEnable(cmd, dwrite);
-        if (draw.ds->stencil) {
-            vkCmdSetStencilTestEnable(cmd, VK_TRUE);
-            vkCmdSetStencilOp(cmd, VK_STENCIL_FACE_FRONT_AND_BACK,
-                              VK_STENCIL_OP_KEEP, VK_STENCIL_OP_KEEP, VK_STENCIL_OP_KEEP,
-                              VK_COMPARE_OP_ALWAYS);
-            vkCmdSetStencilCompareMask(cmd, VK_STENCIL_FACE_FRONT_AND_BACK, 0xff);
-            vkCmdSetStencilWriteMask(cmd, VK_STENCIL_FACE_FRONT_AND_BACK, 0xff);
-            vkCmdSetStencilReference(cmd, VK_STENCIL_FACE_FRONT_AND_BACK, 0);
-        } else {
-            vkCmdSetStencilTestEnable(cmd, VK_FALSE);
-        }
-        const VkCullModeFlags cull =
-            draw.ds->cull == 1 ? VK_CULL_MODE_FRONT_BIT :
-            draw.ds->cull == 2 ? VK_CULL_MODE_BACK_BIT : VK_CULL_MODE_NONE;
-        vkCmdSetCullMode(cmd, cull);
-        const float bcf[4] = {(draw.ds->blend_color & 255) / 255.0f,
-                              ((draw.ds->blend_color >> 8) & 255) / 255.0f,
-                              ((draw.ds->blend_color >> 16) & 255) / 255.0f,
-                              (draw.ds->blend_color >> 24) / 255.0f};
-        vkCmdSetBlendConstants(cmd, bcf);
-
-        // Push constants VsDraw (espelha o layout de vulkan.cpp).
-        struct LocalVsDraw {
-            float rt[4], vp[4], clip[4];
-            u32 flags[4];
-        };
-        LocalVsDraw vd = {
-            {(float)node.width, (float)node.height, 0.0f, 0.0f},
-            {0.0f, 0.0f, 0.0f, 0.0f},
-            {0.0f, 0.0f, 0.0f, 0.0f},
-            {0, 0, 0, 0}
-        };
-        vkCmdPushConstants(cmd, rg_layout(), VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(vd), &vd);
-
-        // Push descriptors desabilitados na Fase 1 (bindings dummy via pipeline).
-
-        // Desenha (sem índice: o vertex shader gera vértices proceduralmente).
-        vkCmdDraw(cmd, draw.index_count, 1, draw.first_index, 0);
+    // Fase 1 simples: limpa o render target com cor vermelha.
+    // Isso garante que algo apareça na tela enquanto o pipeline PICA200
+    // não está totalmente integrado.
+    if (ca.imageView != VK_NULL_HANDLE &&
+        node.color.texture < resources_.size()) {
+        auto &res = resources_[node.color.texture];
+        VkClearColorValue clear_col = {{1.0f, 0.2f, 0.2f, 1.0f}};  // vermelho claro
+        VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        LOG("gpu render graph: clearing image %u with red\n", node.color.texture);
+        vkCmdClearColorImage(cmd, res.image, VK_IMAGE_LAYOUT_GENERAL,
+                             &clear_col, 1, &range);
     }
 
     vkCmdEndRendering(cmd);
+    LOG("gpu render graph: execute pass %u done\n", pp.pass_id);
 }
 
 }  // namespace gpu
