@@ -203,9 +203,14 @@ static std::map<u32, GuestEntry> lazy_map;
 // Instead of crashing when guest code jumps to address 0, we return a no-op
 // that lets execution continue.
 static void noop_fn(CPU *c, u32 entry) {
-    (void)c;
     (void)entry;
-    // Do nothing: this is a stub for invalid/null function pointers.
+    // Avançar o PC para evitar loop infinito em endereço inválido (ex: addr 0).
+    // Usa o lr (link register) como próximo PC quando disponível, senão salta 2 bytes (Thumb).
+    if (c->r[14] != 0) {
+        c->pc = c->r[14];  // voltar para quem chamou
+    } else {
+        c->pc += 2;  // pular a instrução inválida (Thumb é 2 bytes)
+    }
 }
 static const GuestEntry noop_entry = {0, noop_fn, 0};
 
