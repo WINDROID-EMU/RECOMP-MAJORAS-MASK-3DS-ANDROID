@@ -42,26 +42,31 @@ static bool rg_init() {
     std::lock_guard<std::mutex> lk(g_rg_ctx.mtx);
     if (g_rg_ctx.active) return true;
 
-    // TODO: envolver o VkDevice existente de vulkan.cpp (dev) ou criar um novo.
-    // Por enquanto, deixamos inativo para não quebrar o build com vulkan.cpp
-    // ainda como backend principal. Quando ativado, basta setar g_rg_ctx.device
-    // e g_rg_ctx.queue com os handles do Vulkan do 3dsrecomp.
-    g_rg_ctx.active = false;
+    // O render graph reusa o device Vulkan já inicializado pelo 3dsrecomp (vulkan.cpp).
+    // Se ainda não estiver ativo (ex.: GPU_BACKEND=render-graph), inicializa-o agora.
+    if (!rg_dev_init()) return false;
+    g_rg_ctx.device = rg_dev();
+    g_rg_ctx.queue = rg_queue();
+    if (g_rg_ctx.device == VK_NULL_HANDLE || g_rg_ctx.queue == VK_NULL_HANDLE) return false;
+
     g_rg_ctx.graph.set_device(g_rg_ctx.device);
-    return false;
+    g_rg_ctx.graph.set_physical_device(rg_phys());
+    g_rg_ctx.active = true;
+    return true;
 }
 
 static void rg_flush(const RTConfig &rt, const MBatch &b) {
     std::lock_guard<std::mutex> lk(g_rg_ctx.mtx);
-    (void)rt;
+    if (!g_rg_ctx.active) return;
 
-    // Reinicia o grafo para este frame.
+    // Reinicia o estado de passe deste frame (mantém os recursos/declarações).
     g_rg_ctx.graph.reset_frame();
 
-    if (b.empty()) return;
+    if (b.empty() || !rt.color_addr || !pptr(rt.color_addr)) return;
 
-    // Dimensões efetivas (com escala interna S).
-    u32 S = g_rg_ctx.graph.device() ? 1 : 1;  // TODO: obter escala real
+    // Dimensões efetivas (com escala interna S). Ainda sem escala configurável:
+    // S = 1 (mesmo que o stub anterior assumia).
+    const u32 S = 1;
     u32 w = rt.w * S;
     u32 h = rt.h * S;
 
@@ -73,11 +78,13 @@ static void rg_flush(const RTConfig &rt, const MBatch &b) {
     color_res.height = h;
     color_res.samples = VK_SAMPLE_COUNT_1_BIT;
     color_res.is_render_target = true;
+    color_res.byte_size = (u64)w * h * 4;
     color_res.guest_addr = rt.color_addr;
     color_res.guest_w = rt.w;
     color_res.guest_h = rt.h;
     color_res.guest_fmt = rt.color_fmt;
     ResourceId color_id = g_rg_ctx.graph.create_or_find_resource(color_res);
+    g_rg_ctx.graph.set_gpu_newer(color_id, true);  // o GPU vai desenhar nesse target
 
     // --- Recurso de profundidade (opcional) ---
     bool has_depth = rt.depth_addr && pptr(rt.depth_addr);
@@ -90,11 +97,13 @@ static void rg_flush(const RTConfig &rt, const MBatch &b) {
         depth_res.height = h;
         depth_res.samples = VK_SAMPLE_COUNT_1_BIT;
         depth_res.is_render_target = true;
+        depth_res.byte_size = (u64)w * h * 4;
         depth_res.guest_addr = rt.depth_addr;
         depth_res.guest_w = rt.w;
         depth_res.guest_h = rt.h;
         depth_res.guest_fmt = rt.depth_fmt;
         depth_id = g_rg_ctx.graph.create_or_find_resource(depth_res);
+        g_rg_ctx.graph.set_gpu_newer(depth_id, true);
     }
 
     // --- Constrói o passe de desenho ---
@@ -118,17 +127,17 @@ static void rg_flush(const RTConfig &rt, const MBatch &b) {
         // TODO: calcular scissor_rect(ds, rt, S, scissor) - hwshared.h:39
 
         pb.draw(ds, seg.first, seg.count, 0, scissor)
-          .uniform_buffer(kInvalidResource);  // TODO: criar buffer de uniforms (Uni)
+          .uniform_buffer(kInvalidResource);  // TODO: buffer de uniforms (Uni)
     }
 
-    PassId pass_id = pb.build();
+    pb.build();
 
-    // --- Bake e grava ---
+    // --- Bake e grava no command buffer do Vulkan ---
     g_rg_ctx.graph.bake();
-
-    // TODO: obter VkCommandBuffer do Vulkan (rec() em vulkan.cpp) e chamar
-    // g_rg_ctx.graph.execute(cmd);
-    // g_rg_ctx.graph.finish_frame();
+    if (VkCommandBuffer cmd = rg_rec())
+        g_rg_ctx.graph.execute(cmd);
+    // O command buffer fica aberto; rg_end_list() encerra e submete na fila
+    // (com o timeline semáforo). rg_poll() redefine o grafo no próximo frame.
 }
 
 // ---------------------------------------------------------------- stubs restantes
@@ -140,27 +149,39 @@ static const void *rg_vs_kernel(const ShaderProgram *p, u32 entry, const ShaderS
 }
 
 static void rg_guest_read(u32 paddr, u32 size) {
-    // TODO: garantir coerência: write-back de targets que tocam esse range,
-    // depois importar da guest memory para a imagem GPU.
-    (void)paddr;
-    (void)size;
+    // Garante coerência com a guest memory: termina os desenhos pendentes na GPU e
+    // escreve de volta os render targets sujos que serão lidos nesse intervalo.
+    std::lock_guard<std::mutex> lk(g_rg_ctx.mtx);
+    if (!g_rg_ctx.active) return;
+    rg_submit();
+    g_rg_ctx.graph.writeback_dirty_overlapping(paddr, size, g_rg_ctx.queue, rg_cmd_pool());
 }
 
 static void rg_guest_written(u32 paddr, u32 size, bool definite) {
-    // TODO: invalidar caches de texturas/targets que se sobrepõem a esse range.
-    (void)paddr;
-    (void)size;
     (void)definite;
+    // A guest memory foi sobrescrita por uma operação não-render: as cópias da GPU
+    // dos render targets sobrepostos ficam desatualizadas (não-mais-novas).
+    std::lock_guard<std::mutex> lk(g_rg_ctx.mtx);
+    if (!g_rg_ctx.active) return;
+    g_rg_ctx.graph.invalidate_overlapping(paddr, size);
 }
 
 static void rg_guest_prewrite(u32 paddr, u32 size) {
-    // TODO: write-back de targets que serão sobrescritos pelo CPU.
-    (void)paddr;
-    (void)size;
+    // Antes da guest memory ser sobrescrita (fill/transfer/cópia), escreve de volta
+    // os render targets sujos sobrepostos para preservar o conteúdo do GPU.
+    std::lock_guard<std::mutex> lk(g_rg_ctx.mtx);
+    if (!g_rg_ctx.active) return;
+    rg_submit();
+    g_rg_ctx.graph.writeback_dirty_overlapping(paddr, size, g_rg_ctx.queue, rg_cmd_pool());
+    g_rg_ctx.graph.invalidate_overlapping(paddr, size);
 }
 
 static void rg_writeback_all() {
-    // TODO: escrever todos os targets GPU sujos de volta à guest memory.
+    // Escreve todos os render targets GPU sujos de volta à guest memory.
+    std::lock_guard<std::mutex> lk(g_rg_ctx.mtx);
+    if (!g_rg_ctx.active) return;
+    rg_submit();
+    g_rg_ctx.graph.writeback_dirty_overlapping(0, 0xffffffffu, g_rg_ctx.queue, rg_cmd_pool());
 }
 
 static void rg_poll() {
@@ -188,7 +209,11 @@ static bool rg_surface_for(u32 addr, u32 w, u32 h, u32 fmt) {
 }
 
 static void rg_end_list() {
-    // TODO: submeter o grafo à fila Vulkan.
+    // Encerra o command buffer e submete na fila Vulkan com o timeline semáforo.
+    std::lock_guard<std::mutex> lk(g_rg_ctx.mtx);
+    if (!g_rg_ctx.active) return;
+    rg_submit();
+    g_rg_ctx.graph.finish_frame();
 }
 
 static bool rg_defer_transfer(u32 in_paddr, u32 out_paddr, u32 in_dims,
@@ -200,9 +225,21 @@ static bool rg_defer_transfer(u32 in_paddr, u32 out_paddr, u32 in_dims,
 
 static void rg_display_transfer(u32 in_paddr, u32 out_paddr, u32 in_dims,
                                 u32 out_dims, u32 flags) {
-    // TODO: passe de transferência de display (encode_rot equivalente).
-    (void)in_paddr; (void)out_paddr; (void)in_dims;
-    (void)out_dims; (void)flags;
+    // Transferência de display: lê do render target de origem (in_paddr), aplica
+    // rotação/conversão de pixels e grava no buffer de display (out_paddr).
+    // Equivalente ao encode_rot de vulkan.cpp.
+    std::lock_guard<std::mutex> lk(g_rg_ctx.mtx);
+    if (!g_rg_ctx.active) return;
+    rg_submit();  // garante que o GPU terminou de renderizar a origem
+
+    ResourceId src = g_rg_ctx.graph.find_resource_by_guest(in_paddr);
+    if (src == kInvalidResource) return;
+
+    // Dimensões de saída: out_dims (low16 = largura, high16 = linhas) ou as do target.
+    u32 out_w = out_dims & 0xffff;
+    u32 out_h = out_dims >> 16;
+    g_rg_ctx.graph.display_transfer_to_guest(src, out_paddr, out_w, out_h, flags,
+                                             g_rg_ctx.queue, rg_cmd_pool());
 }
 
 static bool rg_gpu_made(u32 paddr, u32 size) {

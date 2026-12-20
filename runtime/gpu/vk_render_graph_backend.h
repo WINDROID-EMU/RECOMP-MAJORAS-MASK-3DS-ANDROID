@@ -9,6 +9,8 @@
 
 #pragma once
 #include "gpu/pica.h"   // HwBackend, RTConfig, MBatch, DrawState, ShaderProgram, etc.
+#include <vulkan/vulkan.h>
+#include <cstdint>
 
 namespace gpu {
 
@@ -16,8 +18,19 @@ namespace gpu {
 // (definido em vk_render_graph_backend.cpp)
 struct RGContext;
 
+// Acesso ao device/fila/command-pool do backend Vulkan (vulkan.cpp), para que o
+// render graph reuse o device (e a fila) já inicializado pelo 3dsrecomp em vez
+// de criar um device próprio.
+bool rg_dev_init();           // garante que o device Vulkan esteja inicializado
+VkDevice rg_dev();
+VkQueue rg_queue();
+VkCommandPool rg_cmd_pool();
+VkPhysicalDevice rg_phys();      // físico (para tipos de memória)
+VkCommandBuffer rg_rec();     // inicia (ou reusa) o command buffer atual de vulkan.cpp
+u64 rg_submit();              // encerra e submete o command buffer na fila (timeline semáforo)
+
 // Inicializa o backend de render graph e registra-o como o HwBackend ativo.
-// Retorna true se conseguiu criar o device Vulkan + render graph da Granite.
+// Retorna true se o device Vulkan estiver disponível.
 bool rg_backend_init();
 
 // Retorna o ponteiro da HwBackend preenchido com as funções do render graph.

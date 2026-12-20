@@ -2379,6 +2379,17 @@ bool init_device() {
 
 // the backend's hooks (pica.h's HwBackend; the table is at the end of this file)
 bool vk_init();
+
+// ---- acesso para o backend de render graph (vk_render_graph_backend.cpp)
+// dev, queue, cmd_pool, phys, rec()/submit() vivem no namespace anônimo acima; expõe-se
+// só o que o render graph precisa para reusar o device (e a fila) do Vulkan.
+bool rg_dev_init() { return vk_init(); }           // garante que o device Vulkan esteja inicializado
+VkDevice rg_dev() { return dev; }
+VkQueue rg_queue() { return queue; }
+VkCommandPool rg_cmd_pool() { return cmd_pool; }
+VkPhysicalDevice rg_phys() { return phys; }        // físico (para tipos de memória)
+VkCommandBuffer rg_rec() { return rec(); }         // inicia (ou reusa) o command buffer atual
+u64 rg_submit() { return submit(); }               // encerra e submete o command buffer na fila (timeline semáforo)
 void vk_flush(const RTConfig &rt, const MBatch &b);
 const void *vk_vs_kernel(const ShaderProgram *p, u32 entry, const ShaderSetup &s);
 void vk_guest_read(u32 paddr, u32 size);

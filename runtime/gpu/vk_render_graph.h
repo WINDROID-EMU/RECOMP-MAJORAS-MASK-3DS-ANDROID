@@ -187,6 +187,11 @@ public:
     void set_device(VkDevice device) { device_ = device; }
     VkDevice device() const { return device_; }
 
+    // Define o physical device (usado para escolher tipos de memória em cópias
+    // de/para a guest memory).
+    void set_physical_device(VkPhysicalDevice phys) { phys_ = phys; }
+    VkPhysicalDevice physical_device() const { return phys_; }
+
     // Cria ou reusa um recurso. Se guest_addr/guest_w/h/fmt baterem com um
     // recurso existente e versão compatível, reusa (evita recriar texturas/RTs
     // iguais a cada frame — espelha TargetList).
@@ -216,9 +221,32 @@ public:
 
     // Acesso a recursos físicos (após bake + setup_frame).
     VkImageView image_view(ResourceId id) const;
+    VkImage image(ResourceId id) const;          // imagem Vulkan (para cópias de/para guest)
     VkBuffer buffer(ResourceId id) const;
+    const RgResource &desc(ResourceId id) const; // descritor do recurso
 
-    // Limpa estado por frame (mantém declarações).
+    // Rastreamento de "o GPU tem conteúdo mais novo que a guest memory" (útil para
+    // sincronização com guest memory: guest_read/writeback, guest_written, etc.).
+    bool gpu_newer(ResourceId id) const;
+    void set_gpu_newer(ResourceId id, bool v);
+
+    // Sincronização com guest memory.
+    // writeback_dirty_overlapping: escreve de volta (GPU -> guest) os render targets
+    // sujos cujo intervalo de guest memory se sobrepõe a [paddr, paddr+size).
+    void writeback_dirty_overlapping(u32 paddr, u32 size,
+                                     VkQueue queue, VkCommandPool cmd_pool);
+    // invalidate_overlapping: marca recursos sobrepostos como não-mais-novos na GPU
+    // (a guest memory passou a ser a fonte verdadeira).
+    void invalidate_overlapping(u32 paddr, u32 size);
+    // Encontra um render target cujo intervalo de guest memory contém addr.
+    ResourceId find_resource_by_guest(u32 addr);
+    // Transferência de display: lê o render target `src` (GPU), aplica rotação /
+    // conversão de pixels e grava em out_paddr (guest memory). Equivalente ao
+    // encode_rot de vulkan.cpp.
+    void display_transfer_to_guest(ResourceId src, u32 out_paddr, u32 out_w, u32 out_h,
+                                   u32 flags, VkQueue queue, VkCommandPool cmd_pool);
+
+    // Limpa estado por frame (mantém declarações/recursos).
     void reset_frame();
 
     u32 frame_index() const { return frame_index_; }
@@ -233,6 +261,7 @@ private:
         VkDeviceMemory buf_memory = VK_NULL_HANDLE;
         bool external = false;
         u32 frame_version = 0;
+        bool gpu_newer = false;   // o GPU gravou conteúdo mais novo que a guest memory
         // Rastreamento de ciclo de vida (preenchido em bake())
         std::unordered_set<PassId> readers;
         std::unordered_set<PassId> writers;
@@ -253,12 +282,18 @@ private:
     std::vector<RgPass> passes_;
     std::vector<PhysicalPass> physical_passes_;
     VkDevice device_ = VK_NULL_HANDLE;
+    VkPhysicalDevice phys_ = VK_NULL_HANDLE;
     u32 frame_index_ = 0;
 
     void bake_dependencies();
     void build_physical_passes();
     void build_render_pass_info();
     void record_physical_pass(VkCommandBuffer cmd, const PhysicalPass &pp);
+
+    // Copia um render target para um buffer de staging host-visible (usado por
+    // write-back para guest memory e pela transferência de display).
+    void writeback_image_to_guest(ResourceId id, u32 paddr, u32 size,
+                                  VkQueue queue, VkCommandPool cmd_pool);
 };
 
 }  // namespace gpu
