@@ -30,4 +30,9 @@ void poll(uint32_t &buttons, int16_t &cx, int16_t &cy, bool &touched, uint16_t &
 // right analog stick (C-Stick / free camera): -1..1 on each axis, up positive
 void cstick(float &rsx, float &rsy);
 void draw();  // after the screens, before the menu
+// layout editor: drag controls to reposition, adjust size & opacity via menu or toolbar
+void set_editing(bool on);
+bool editing();
+void invalidate_layout();
+void reset_layout();
 }  // namespace touch

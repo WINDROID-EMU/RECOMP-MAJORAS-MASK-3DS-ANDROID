@@ -10,7 +10,10 @@
 #include <string>
 #include <vector>
 
+#include "loader.h"
 #include "profile.h"
+#include "rt.h"
+#include "settings.h"
 #include "text.h"
 
 namespace kernel {
@@ -296,10 +299,536 @@ const Tex &text(SDL_Renderer *r, const std::string &s, float size, float px) {
     return text_cache[s + key] = t;
 }
 
+// Built-in MM3D (0004000000125600 / Project Restoration) hearts and magic meter overlay.
+// Reads game::CommonData (0x7751D8) -> save (0x7751E0) -> player (0x7752FC):
+//   health_max (+0x1A, u16), health_current (+0x1C, u16), magic_size_type (+0x1E, u8), magic (+0x1F, u8)
+void draw_mm3d_heart(SDL_Renderer *r, float cx, float cy, float size, int quarters) {
+    // Parametric heart outline sampled into a smooth polygon
+    constexpr int kN = 28;
+    auto heart_pt = [&](int i, float s) -> SDL_FPoint {
+        const float t = (float)i * (2.0f * (float)M_PI / kN);
+        const float st = std::sin(t);
+        const float x = 16.0f * st * st * st;
+        const float y = -(13.0f * std::cos(t) - 5.0f * std::cos(2.0f * t) - 2.0f * std::cos(3.0f * t) - std::cos(4.0f * t));
+        return {cx + x * s, cy + y * s};
+    };
+    auto draw_fan = [&](float s, SDL_FColor c, int clip_q) {
+        std::vector<SDL_Vertex> v;
+        std::vector<int> idx;
+        v.push_back({{cx, cy}, c, {}});
+        for (int i = 0; i < kN; i++) v.push_back({heart_pt(i, s), c, {}});
+        for (int i = 0; i < kN; i++) {
+            const int i1 = 1 + i, i2 = 1 + (i + 1) % kN;
+            if (clip_q < 4) {
+                const float mx = (v[i1].position.x + v[i2].position.x) * 0.5f;
+                const float my = (v[i1].position.y + v[i2].position.y) * 0.5f;
+                const bool left = mx <= cx, top = my <= cy;
+                const bool keep = (clip_q == 1 && left && top) ||
+                                  (clip_q == 2 && left) ||
+                                  (clip_q == 3 && (left || !top));
+                if (!keep) continue;
+            }
+            idx.insert(idx.end(), {0, i1, i2});
+        }
+        if (!idx.empty()) SDL_RenderGeometry(r, nullptr, v.data(), (int)v.size(), idx.data(), (int)idx.size());
+    };
+    const float s_outer = size / 32.0f;
+    const float s_inner = s_outer * 0.80f;
+    draw_fan(s_outer, {0.08f, 0.04f, 0.04f, 0.82f}, 4);  // dark outline
+    draw_fan(s_inner, {0.16f, 0.14f, 0.14f, 0.65f}, 4);  // empty heart background
+    if (quarters > 0) draw_fan(s_inner, {0.92f, 0.14f, 0.16f, 0.96f}, std::min(quarters, 4));
+    if (quarters >= 2) {
+        // Subtle specular highlight on top-left lobe
+        const SDL_FColor hi{1.0f, 0.62f, 0.64f, 0.55f};
+        const float hs = s_inner * 0.35f;
+        const SDL_FRect dot{cx - 7.0f * s_inner - hs, cy - 7.5f * s_inner - hs, hs * 2.4f, hs * 1.8f};
+        SDL_SetRenderDrawColorFloat(r, hi.r, hi.g, hi.b, hi.a);
+        SDL_RenderFillRect(r, &dot);
+    }
+}
+
+void draw_mm3d_rupee(SDL_Renderer *r, float cx, float cy, float h) {
+    const float w = h * 0.68f, hh = h * 0.5f, hw = w * 0.5f, bevel = h * 0.22f;
+    auto poly = [&](const std::vector<SDL_FPoint> &pts, SDL_FColor c) {
+        std::vector<SDL_Vertex> v{{{cx, cy}, c, {}}};
+        for (const auto &p : pts) v.push_back({p, c, {}});
+        std::vector<int> idx;
+        const int n = (int)pts.size();
+        for (int i = 0; i < n; i++) idx.insert(idx.end(), {0, 1 + i, 1 + (i + 1) % n});
+        SDL_RenderGeometry(r, nullptr, v.data(), (int)v.size(), idx.data(), (int)idx.size());
+    };
+    auto shape = [&](float s) -> std::vector<SDL_FPoint> {
+        return {
+            {cx, cy - hh * s},
+            {cx + hw * s, cy - (hh - bevel) * s},
+            {cx + hw * s, cy + (hh - bevel) * s},
+            {cx, cy + hh * s},
+            {cx - hw * s, cy + (hh - bevel) * s},
+            {cx - hw * s, cy - (hh - bevel) * s},
+        };
+    };
+    poly(shape(1.16f), {0.04f, 0.08f, 0.04f, 0.85f});  // dark outline
+    poly(shape(0.95f), {0.14f, 0.78f, 0.26f, 0.98f});  // green rupee body
+    poly({{cx, cy - hh * 0.92f}, {cx, cy + hh * 0.92f},
+          {cx - hw * 0.92f, cy + (hh - bevel) * 0.92f},
+          {cx - hw * 0.92f, cy - (hh - bevel) * 0.92f}},
+         {0.46f, 0.98f, 0.54f, 0.45f});  // left facet highlight
+    poly(shape(0.46f), {0.72f, 1.0f, 0.78f, 0.42f});   // center gem facet
+}
+
+bool decode_etc1a4(const u8 *d, size_t size, int w, int h, std::vector<u32> &out) {
+    if (size < (size_t)w * h) return false;
+    static const int mods[8][2] = {{2, 8}, {5, 17}, {9, 29}, {13, 42}, {18, 60}, {24, 80}, {33, 106}, {47, 183}};
+    auto get64 = [](const u8 *p) {
+        u64 v = 0;
+        for (int i = 7; i >= 0; i--) v = v << 8 | p[i];
+        return v;
+    };
+    out.assign((size_t)w * h, 0);
+    const u8 *p = d;
+    for (int ty = 0; ty < h; ty += 8)
+        for (int tx = 0; tx < w; tx += 8)
+            for (int b = 0; b < 4; b++, p += 16) {
+                const int bx = tx + (b & 1) * 4, by = ty + (b >> 1) * 4;
+                const u64 alpha = get64(p), c = get64(p + 8);
+                const u32 hi = (u32)(c >> 32), lo = (u32)c;
+                const bool diff = (hi >> 1) & 1, flip = hi & 1;
+                int base[2][3];
+                for (int ch = 0; ch < 3; ch++) {
+                    const int sh = 27 - 8 * ch;
+                    if (diff) {
+                        const int v = (hi >> sh) & 31;
+                        int dv = (hi >> (sh - 3)) & 7;
+                        if (dv > 3) dv -= 8;
+                        base[0][ch] = (v << 3) | (v >> 2);
+                        base[1][ch] = ((v + dv) << 3) | ((v + dv) >> 2);
+                    } else {
+                        base[0][ch] = ((hi >> (sh + 1)) & 15) * 17;
+                        base[1][ch] = ((hi >> (sh - 3)) & 15) * 17;
+                    }
+                }
+                const int table[2] = {(int)((hi >> 5) & 7), (int)((hi >> 2) & 7)};
+                for (int x = 0; x < 4; x++)
+                    for (int y = 0; y < 4; y++) {
+                        const int i = x * 4 + y, idx = (((lo >> (16 + i)) & 1) << 1) | ((lo >> i) & 1);
+                        const int sub = flip ? y >= 2 : x >= 2;
+                        const int m = mods[table[sub]][idx & 1] * (idx & 2 ? -1 : 1);
+                        u32 px = 0;
+                        for (int ch = 0; ch < 3; ch++) px |= (u32)std::clamp(base[sub][ch] + m, 0, 255) << (8 * ch);
+                        const u32 a = (u32)((alpha >> (4 * i)) & 15) * 17;
+                        out[(size_t)(by + y) * w + bx + x] = px | (a << 24);
+                    }
+            }
+    return true;
+}
+
+struct Mm3dDpadIcons {
+    SDL_Texture *goron = nullptr;
+    SDL_Texture *zora = nullptr;
+    SDL_Texture *deku = nullptr;
+    SDL_Texture *ocarina = nullptr;
+    float w[4] = {1, 1, 1, 1};
+    float h[4] = {1, 1, 1, 1};
+    bool tried = false;
+};
+
+// Crop a single sprite into its own texture so bilinear filtering never bleeds neighboring atlas cells.
+SDL_Texture *crop_icon_tex(SDL_Renderer *r, const std::vector<u32> &atlas, int aw, int x0, int y0, int cw, int ch) {
+    std::vector<u32> sub((size_t)cw * ch, 0);
+    for (int y = 0; y < ch; y++)
+        for (int x = 0; x < cw; x++)
+            sub[(size_t)y * cw + x] = atlas[(size_t)(y0 + y) * aw + (x0 + x)];
+    SDL_Texture *t = SDL_CreateTexture(r, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STATIC, cw, ch);
+    if (!t) return nullptr;
+    SDL_UpdateTexture(t, nullptr, sub.data(), cw * 4);
+    SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
+    SDL_SetTextureScaleMode(t, SDL_SCALEMODE_LINEAR);
+    return t;
+}
+
+const Mm3dDpadIcons &mm3d_dpad_icons(SDL_Renderer *r) {
+    static Mm3dDpadIcons icons;
+    if (icons.tried) return icons;
+    icons.tried = true;
+    const std::vector<u8> gar = kernel::romfs_file("/layout/Joker.Main.gar");
+    if (gar.size() < 0x40050) return icons;
+    // Find the 512x512 ETC1A4 icon_item_menu00.ctxb chunk (size 262216 = 0x48 header + 0x40000 data)
+    for (size_t i = 0xD000; i + 0x40048 <= gar.size(); i += 4) {
+        if (memcmp(&gar[i], "ctxb", 4) != 0) continue;
+        const u32 sz = le32(&gar[i + 4]);
+        const u16 w = le16(&gar[i + 0x2C]);
+        const u16 h = le16(&gar[i + 0x2E]);
+        if (sz == 262216 && w == 512 && h == 512) {
+            std::vector<u32> rgba;
+            if (!decode_etc1a4(&gar[i + 0x48], 512 * 512, 512, 512, rgba)) return icons;
+            // Exact 12x12 grid cells (512/12 ~= 42.67 px), trimmed at edges to remove neighbor bleed
+            icons.goron = crop_icon_tex(r, rgba, 512, 43, 171, 41, 38);   // row 4, col 1
+            icons.zora = crop_icon_tex(r, rgba, 512, 86, 171, 41, 39);    // row 4, col 2
+            icons.deku = crop_icon_tex(r, rgba, 512, 1, 171, 41, 39);     // row 4, col 0
+            icons.ocarina = crop_icon_tex(r, rgba, 512, 1, 2, 40, 40);    // row 0, col 0
+            return icons;
+        }
+    }
+    return icons;
+}
+
+void draw_mm3d_dpad_hud(SDL_Renderer *r, float cx, float cy, float k, float px,
+                        bool has_goron, bool has_zora, bool has_deku, bool has_ocarina) {
+    const Mm3dDpadIcons &icons = mm3d_dpad_icons(r);
+    struct Slot {
+        float dx, dy;
+        SDL_Texture *tex;
+        const char *fallback;
+        bool owned;
+    };
+    const float off = 17.5f * k;
+    const float box = 18.0f * k;
+    const Slot slots[4] = {
+        {0.0f, -off, icons.goron, "G", has_goron},     // Up: Goron Mask
+        {-off, 0.0f, icons.zora, "Z", has_zora},       // Left: Zora Mask
+        {0.0f, off, icons.deku, "D", has_deku},        // Down: Deku Mask
+        {off, 0.0f, icons.ocarina, "O", has_ocarina},  // Right: Ocarina of Time
+    };
+
+    // Match the user-provided 4-arrow D-Pad style: four separate beveled pentagons pointing to the center
+    auto fill_poly = [&](const std::vector<SDL_FPoint> &pts, SDL_FColor c) {
+        if (pts.size() < 3) return;
+        float mx = 0, my = 0;
+        for (const auto &p : pts) mx += p.x, my += p.y;
+        mx /= (float)pts.size();
+        my /= (float)pts.size();
+        std::vector<SDL_Vertex> v{{{mx, my}, c, {}}};
+        for (const auto &p : pts) v.push_back({p, c, {}});
+        std::vector<int> idx;
+        const int n = (int)pts.size();
+        for (int i = 0; i < n; i++) idx.insert(idx.end(), {0, 1 + i, 1 + (i + 1) % n});
+        SDL_RenderGeometry(r, nullptr, v.data(), (int)v.size(), idx.data(), (int)idx.size());
+    };
+    auto draw_arrow_btn = [&](int dir, float scale, SDL_FColor c) {
+        // Local coordinates for the UP arrow (tip near center, flat beveled base outward)
+        const float tip = 2.6f * k * scale;
+        const float shoulder = 7.4f * k * scale;
+        const float outer = 16.0f * k * scale;
+        const float hw = 5.4f * k * scale;
+        const float bv = 1.6f * k * scale;
+        const SDL_FPoint local[7] = {
+            {0.0f, -tip},
+            {hw, -shoulder},
+            {hw, -(outer - bv)},
+            {hw - bv, -outer},
+            {-(hw - bv), -outer},
+            {-hw, -(outer - bv)},
+            {-hw, -shoulder},
+        };
+        std::vector<SDL_FPoint> pts;
+        pts.reserve(7);
+        for (const auto &p : local) {
+            // dir: 0 up, 1 right, 2 down, 3 left
+            if (dir == 0) pts.push_back({cx + p.x, cy + p.y});
+            else if (dir == 1) pts.push_back({cx - p.y, cy + p.x});
+            else if (dir == 2) pts.push_back({cx - p.x, cy - p.y});
+            else pts.push_back({cx + p.y, cy - p.x});
+        }
+        fill_poly(pts, c);
+    };
+
+    for (int d = 0; d < 4; d++) {
+        // Subtle dark drop/border + light silver-gray beveled face (matching reference image)
+        draw_arrow_btn(d, 1.07f, {0.42f, 0.44f, 0.48f, 0.78f});
+        draw_arrow_btn(d, 0.96f, {0.74f, 0.76f, 0.80f, 0.90f});
+        draw_arrow_btn(d, 0.72f, {0.82f, 0.84f, 0.88f, 0.35f});
+    }
+
+    // Official game icons attached to each D-Pad direction (isolated textures: zero neighbor bleed)
+    for (const Slot &s : slots) {
+        const float sx = cx + s.dx, sy = cy + s.dy;
+        const SDL_FRect dst{sx - box * 0.5f, sy - box * 0.5f, box, box};
+        if (s.tex) {
+            if (s.owned) {
+                SDL_SetTextureColorMod(s.tex, 255, 255, 255);
+                SDL_SetTextureAlphaModFloat(s.tex, 1.0f);
+            } else {
+                SDL_SetTextureColorMod(s.tex, 150, 150, 150);
+                SDL_SetTextureAlphaModFloat(s.tex, 0.28f);
+            }
+            SDL_RenderTexture(r, s.tex, nullptr, &dst);
+        } else {
+            const Tex &lt = text(r, s.fallback, 8.5f, px);
+            if (lt.t) {
+                SDL_SetTextureAlphaModFloat(lt.t, s.owned ? 1.0f : 0.35f);
+                const SDL_FRect ld{sx - lt.w * k * 0.5f, sy - lt.h * k * 0.5f, lt.w * k, lt.h * k};
+                SDL_RenderTexture(r, lt.t, nullptr, &ld);
+                SDL_SetTextureAlphaModFloat(lt.t, 1.0f);
+            }
+        }
+    }
+}
+
+bool hud_edit_mode;
+int hud_drag_id = -1;     // 0 hearts, 1 magic, 2 rupees, 3 dpad
+SDL_FingerID hud_drag_finger = 0;
+float hud_drag_ox, hud_drag_oy;
+SDL_FRect hud_elem_r[4];  // last drawn bounding boxes in render units
+SDL_FRect hud_bar[5];     // editor toolbar in render units: Size-, Size+, Op-, Op+, Done
+
+void draw_mm3d_hud(SDL_Renderer *r, const SDL_FRect &top) {
+    const bool ed = hud_edit_mode;
+    u16 health_max = 48, health_cur = 48, rupees = 0;
+    u8 magic_type = 1, magic_cur = 48;
+    bool has_ocarina = true, has_deku = true, has_goron = true, has_zora = true;
+    if (!ed) {
+        // Only draw once the game has started and the main HUD screen is active on the bottom screen.
+        // game::ui::ScreenContext is at 0x72F5BC (active_screen +0x08, new_screen +0x0C);
+        // ScreenType::Main pointer is at 0x656B04.
+        const u32 main_screen = r32(0x00656B04u);
+        const u32 active_screen = r32(0x0072F5BCu + 0x08u);
+        const u32 new_screen = r32(0x0072F5BCu + 0x0Cu);
+        if (!main_screen || active_screen != main_screen || new_screen != 0) return;
+
+        // CommonData (0x7751D8): save.player starts at +0x120 (verified against save0.bin: "Link" at +0x128)
+        constexpr u32 kPlayer = 0x007751D8u + 0x0120u;
+        health_max = r16(kPlayer + 0x1Au);
+        health_cur = r16(kPlayer + 0x1Cu);
+        magic_type = r8(kPlayer + 0x1Eu);
+        magic_cur = r8(kPlayer + 0x1Fu);
+        rupees = r16(kPlayer + 0x20u);
+
+        if (health_max < 48 || health_max > 320 || (health_max & 15) != 0 || health_cur > health_max) return;
+
+        // InventoryData starts after player (0x32) + equipment (0x2A) at CommonData + 0x17C
+        constexpr u32 kItems = 0x007751D8u + 0x017Cu;
+        constexpr u32 kMasks = kItems + 24;
+        has_ocarina = has_deku = has_goron = has_zora = false;
+        for (int i = 0; i < 24; i++) {
+            if (r8(kItems + i) == 0x00) has_ocarina = true;
+            const u8 m = r8(kMasks + i);
+            if (m == 0x32) has_deku = true;
+            else if (m == 0x33) has_goron = true;
+            else if (m == 0x34) has_zora = true;
+        }
+    }
+
+    const float hs = std::clamp(g_settings.hud_scale, 50, 180) / 100.0f;
+    const float ho = ed ? 1.0f : (std::clamp(g_settings.hud_opacity, 15, 100) / 100.0f);
+    const float k = (top.w / 400.0f) * hs;  // scaled render units per top-screen pixel
+    const float bk = top.w / 400.0f;        // unscaled render units per top-screen pixel
+    float sx = 1, sy = 1;
+    SDL_GetRenderScale(r, &sx, &sy);
+    int ow = 0, oh = 0, lw = 0, lh = 0;
+    SDL_GetCurrentRenderOutputSize(r, &ow, &oh);
+    SDL_RendererLogicalPresentation mode;
+    if (SDL_GetRenderLogicalPresentation(r, &lw, &lh, &mode) && lw > 0) sx *= std::min((float)ow / lw, (float)oh / lh);
+    const float px = k * sx;
+
+    auto anchor = [&](int id, float def_x, float def_y) -> SDL_FPoint {
+        if (g_settings.hud_custom && (g_settings.hud_pos[id][0] > 0 || g_settings.hud_pos[id][1] > 0))
+            return {top.x + g_settings.hud_pos[id][0] * top.w / 1000.0f,
+                    top.y + g_settings.hud_pos[id][1] * top.h / 1000.0f};
+        return {def_x, def_y};
+    };
+
+    SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
+
+    // 0: Hearts (up to 10 per row)
+    const int total_hearts = health_max / 16;
+    const int rows = (total_hearts + 9) / 10;
+    const float h_size = 11.5f * k;
+    const float h_step = 11.2f * k;
+    const SDL_FPoint hp0 = anchor(0, top.x + 12.0f * bk, top.y + 10.0f * bk);
+    for (int i = 0; i < total_hearts; i++) {
+        const int row = i / 10, col = i % 10;
+        const int hp = (int)health_cur - i * 16;
+        const int q = hp >= 16 ? 4 : hp >= 12 ? 3 : hp >= 8 ? 2 : hp >= 4 ? 1 : 0;
+        draw_mm3d_heart(r, hp0.x + col * h_step + h_size * 0.5f, hp0.y + row * (h_size + 1.5f * k) + h_size * 0.5f, h_size, q);
+    }
+    const int h_cols = std::min(total_hearts, 10);
+    hud_elem_r[0] = {hp0.x, hp0.y, h_cols * h_step, rows * (h_size + 1.5f * k)};
+
+    // 1: Magic meter
+    hud_elem_r[1] = {};
+    if (magic_type > 0 && magic_type <= 2) {
+        const float m_max = magic_type >= 2 ? 96.0f : 48.0f;
+        const float frac = std::clamp((float)magic_cur / m_max, 0.0f, 1.0f);
+        const float bw = (magic_type >= 2 ? 104.0f : 56.0f) * k;
+        const float bh = 7.5f * k;
+        const SDL_FPoint mp = anchor(1, top.x + 12.0f * bk, hp0.y + rows * (h_size + 1.5f * k) + 2.5f * k);
+        const float pad = 1.2f * k;
+
+        SDL_SetRenderDrawColorFloat(r, 0.05f, 0.05f, 0.05f, 0.85f * ho);
+        const SDL_FRect outer{mp.x - pad, mp.y - pad, bw + 2 * pad, bh + 2 * pad};
+        SDL_RenderFillRect(r, &outer);
+        SDL_SetRenderDrawColorFloat(r, 0.86f, 0.84f, 0.72f, 0.9f * ho);
+        SDL_RenderRect(r, &outer);
+
+        SDL_SetRenderDrawColorFloat(r, 0.08f, 0.14f, 0.08f, 0.8f * ho);
+        const SDL_FRect track{mp.x, mp.y, bw, bh};
+        SDL_RenderFillRect(r, &track);
+
+        if (frac > 0.0f) {
+            const SDL_FRect fill_r{mp.x, mp.y, bw * frac, bh};
+            SDL_SetRenderDrawColorFloat(r, 0.16f, 0.78f, 0.24f, 0.95f * ho);
+            SDL_RenderFillRect(r, &fill_r);
+            const SDL_FRect hi_r{mp.x, mp.y, bw * frac, bh * 0.35f};
+            SDL_SetRenderDrawColorFloat(r, 0.56f, 0.96f, 0.58f, 0.55f * ho);
+            SDL_RenderFillRect(r, &hi_r);
+        }
+        hud_elem_r[1] = outer;
+    }
+
+    // 2: Rupee counter
+    const float r_h = 11.5f * k;
+    const SDL_FPoint rp = anchor(2, top.x + 12.0f * bk, top.y + top.h - 20.0f * bk);
+    const float r_cx = rp.x + 4.5f * k;
+    const float r_cy = rp.y + r_h * 0.5f;
+    draw_mm3d_rupee(r, r_cx, r_cy, r_h);
+    char num[16];
+    snprintf(num, sizeof num, "%03u", (unsigned)rupees);
+    const Tex &nt = text(r, num, 11.5f, px);
+    float rw = 36.0f * k;
+    if (nt.t) {
+        SDL_SetTextureAlphaModFloat(nt.t, ho);
+        const SDL_FRect nd{rp.x + 11.0f * k, r_cy - nt.h * k * 0.5f, nt.w * k, nt.h * k};
+        SDL_RenderTexture(r, nt.t, nullptr, &nd);
+        SDL_SetTextureAlphaModFloat(nt.t, 1.0f);
+        rw = 11.0f * k + nt.w * k;
+    }
+    hud_elem_r[2] = {rp.x, rp.y, rw, r_h};
+
+    // 3: Project Restoration D-Pad quick-item HUD
+    const SDL_FPoint dp = anchor(3, top.x + top.w - 34.0f * bk, top.y + 34.0f * bk);
+    draw_mm3d_dpad_hud(r, dp.x, dp.y, k, px, has_goron, has_zora, has_deku, has_ocarina);
+    const float dr = 27.0f * k;
+    hud_elem_r[3] = {dp.x - dr, dp.y - dr, dr * 2.0f, dr * 2.0f};
+
+    if (ed) {
+        const SDL_FColor hl{1.0f, 0.84f, 0.0f, 0.90f}, hf{1.0f, 0.84f, 0.0f, 0.14f};
+        for (int i = 0; i < 4; i++) {
+            const SDL_FRect &er = hud_elem_r[i];
+            if (er.w <= 0) continue;
+            const SDL_FRect pad_r{er.x - 2.0f * bk, er.y - 2.0f * bk, er.w + 4.0f * bk, er.h + 4.0f * bk};
+            SDL_SetRenderDrawColorFloat(r, hf.r, hf.g, hf.b, hf.a);
+            SDL_RenderFillRect(r, &pad_r);
+            SDL_SetRenderDrawColorFloat(r, hl.r, hl.g, hl.b, hl.a);
+            SDL_RenderRect(r, &pad_r);
+        }
+        // Compact toolbar at bottom-center of top screen: Size- | Size+ | Op- | Op+ | Done
+        const float bh = 16.0f * bk, bw = 42.0f * bk, gap = 4.0f * bk;
+        const float tw = bw * 5 + gap * 4;
+        const float bx0 = top.x + (top.w - tw) * 0.5f, by0 = top.y + top.h - bh - 12.0f * bk;
+        const char *lbls[5] = {"Size-", "Size+", "Op-", "Op+", "Done"};
+        for (int i = 0; i < 5; i++) {
+            hud_bar[i] = {bx0 + i * (bw + gap), by0, bw, bh};
+            SDL_SetRenderDrawColorFloat(r, i == 4 ? 0.18f : 0.08f, i == 4 ? 0.62f : 0.08f, i == 4 ? 0.28f : 0.10f, 0.92f);
+            SDL_RenderFillRect(r, &hud_bar[i]);
+            SDL_SetRenderDrawColorFloat(r, hl.r, hl.g, hl.b, hl.a);
+            SDL_RenderRect(r, &hud_bar[i]);
+            const Tex &lt = text(r, lbls[i], 8.5f, bk * sx);
+            if (lt.t) {
+                const SDL_FRect ld{hud_bar[i].x + (bw - lt.w * bk) * 0.5f, hud_bar[i].y + (bh - lt.h * bk) * 0.5f, lt.w * bk, lt.h * bk};
+                SDL_RenderTexture(r, lt.t, nullptr, &ld);
+            }
+        }
+        char info[64];
+        snprintf(info, sizeof info, "HUD %d%%  Opacity %d%%  (drag items)", g_settings.hud_scale, g_settings.hud_opacity);
+        const Tex &it = text(r, info, 8.0f, bk * sx);
+        if (it.t) {
+            const SDL_FRect id{top.x + (top.w - it.w * bk) * 0.5f, by0 - it.h * bk - 3.0f * bk, it.w * bk, it.h * bk};
+            SDL_RenderTexture(r, it.t, nullptr, &id);
+        }
+    }
+}
+
 }  // namespace
 
+void set_editing(bool on) {
+    if (hud_edit_mode == on) return;
+    hud_edit_mode = on;
+    hud_drag_id = -1;
+    if (!on) settings_save();
+}
+
+bool editing() { return hud_edit_mode; }
+
+void reset_layout() {
+    g_settings.hud_scale = 100;
+    g_settings.hud_opacity = 100;
+    g_settings.hud_custom = false;
+    memset(g_settings.hud_pos, 0, sizeof g_settings.hud_pos);
+    settings_save();
+}
+
+bool handle_event(const SDL_Event &ev, const SDL_FRect &top, SDL_Window *win, SDL_Renderer *ren) {
+    if (!hud_edit_mode || top.w <= 0 || top.h <= 0) return false;
+    int ww = 0, wh = 0;
+    SDL_GetWindowSize(win, &ww, &wh);
+    float wx = 0, wy = 0, lx = 0, ly = 0;
+    bool down = false, move = false, up = false;
+    SDL_FingerID id = 0;
+    if (ev.type == SDL_EVENT_FINGER_DOWN || ev.type == SDL_EVENT_FINGER_MOTION ||
+        ev.type == SDL_EVENT_FINGER_UP || ev.type == SDL_EVENT_FINGER_CANCELED) {
+        wx = ev.tfinger.x * ww;
+        wy = ev.tfinger.y * wh;
+        id = ev.tfinger.fingerID;
+        down = ev.type == SDL_EVENT_FINGER_DOWN;
+        move = ev.type == SDL_EVENT_FINGER_MOTION;
+        up = ev.type == SDL_EVENT_FINGER_UP || ev.type == SDL_EVENT_FINGER_CANCELED;
+    } else if (ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN && ev.button.button == SDL_BUTTON_LEFT) {
+        wx = ev.button.x; wy = ev.button.y; down = true; id = 1;
+    } else if (ev.type == SDL_EVENT_MOUSE_MOTION && (ev.motion.state & SDL_BUTTON_LMASK)) {
+        wx = ev.motion.x; wy = ev.motion.y; move = true; id = 1;
+    } else if (ev.type == SDL_EVENT_MOUSE_BUTTON_UP && ev.button.button == SDL_BUTTON_LEFT) {
+        wx = ev.button.x; wy = ev.button.y; up = true; id = 1;
+    } else {
+        return false;
+    }
+    SDL_RenderCoordinatesFromWindow(ren, wx, wy, &lx, &ly);
+    auto in = [&](const SDL_FRect &b) { return b.w > 0 && lx >= b.x && lx < b.x + b.w && ly >= b.y && ly < b.y + b.h; };
+    if (down) {
+        for (int i = 0; i < 5; i++) {
+            if (in(hud_bar[i])) {
+                if (i == 0) g_settings.hud_scale = std::clamp(g_settings.hud_scale - 10, 50, 180);
+                else if (i == 1) g_settings.hud_scale = std::clamp(g_settings.hud_scale + 10, 50, 180);
+                else if (i == 2) g_settings.hud_opacity = std::clamp(g_settings.hud_opacity - 5, 15, 100);
+                else if (i == 3) g_settings.hud_opacity = std::clamp(g_settings.hud_opacity + 5, 15, 100);
+                else if (i == 4) set_editing(false);
+                return true;
+            }
+        }
+        for (int i = 3; i >= 0; i--) {
+            if (in(hud_elem_r[i])) {
+                hud_drag_id = i;
+                hud_drag_finger = id;
+                const float ax = i == 3 ? hud_elem_r[i].x + hud_elem_r[i].w * 0.5f : hud_elem_r[i].x;
+                const float ay = i == 3 ? hud_elem_r[i].y + hud_elem_r[i].h * 0.5f : hud_elem_r[i].y;
+                hud_drag_ox = ax - lx;
+                hud_drag_oy = ay - ly;
+                return true;
+            }
+        }
+        return true;
+    }
+    if (move && hud_drag_id >= 0 && id == hud_drag_finger) {
+        const float nx = std::clamp((lx + hud_drag_ox - top.x) * 1000.0f / top.w, 1.0f, 999.0f);
+        const float ny = std::clamp((ly + hud_drag_oy - top.y) * 1000.0f / top.h, 1.0f, 999.0f);
+        g_settings.hud_custom = true;
+        g_settings.hud_pos[hud_drag_id][0] = (int)std::lround(nx);
+        g_settings.hud_pos[hud_drag_id][1] = (int)std::lround(ny);
+        return true;
+    }
+    if (up && id == hud_drag_finger) {
+        hud_drag_id = -1;
+        return true;
+    }
+    return true;
+}
+
 void draw(SDL_Renderer *r, const SDL_FRect &top) {
-    if (!profile::has_hud() || !profile::hud_visible() || top.w <= 0) return;
+    if (top.w <= 0) return;
+    if (g_game.program_id == 0x0004000000125600ull) {
+        draw_mm3d_hud(r, top);
+        return;
+    }
+    if (!profile::has_hud() || !profile::hud_visible()) return;
     const float k = top.w / 400.0f;  // render units per top-screen pixel
     // render pixels per render unit (Retina, logical presentation), so text is rasterised sharp
     float sx = 1, sy = 1;

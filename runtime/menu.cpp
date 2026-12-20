@@ -22,6 +22,7 @@
 #include "settings.h"
 #include "swkbd.h"
 #include "text.h"
+#include "hud.h"
 #include "touch.h"
 
 namespace kernel {
@@ -300,6 +301,11 @@ std::vector<Row> rows(Page p) {
         r.push_back({"Texture filtering", s.aniso > 1 ? std::to_string(s.aniso) + "× anisotropic" : "Standard",
                      s.aniso != aniso_at_launch ? "Applies after a restart." : "",
                      [&s](int d) { cycle(s.aniso, {1, 2, 4, 8, 16}, d); }});
+        r.push_back({"GPU shortcuts",
+                     [&] { static const char *const names[] = {"Off", "No fog/lighting", "No textures either",
+                                                                "No blending either"}; return names[s.gpu_perf]; }(),
+                     "Simplifies the generated fragment shaders. Takes effect on the next draw; 2 and 3 change how the game looks a lot.",
+                     [&s](int d) { cycle(s.gpu_perf, {0, 1, 2, 3}, d); }});
         if (gpu::texture_filter_count() > 1)
             r.push_back({"Upscale textures", gpu::texture_filter_name(s.tex_filter),
                          "Sharpens the game's small textures: Sharp for crisp cartoon edges, Smooth for softer art.",
@@ -329,7 +335,7 @@ std::vector<Row> rows(Page p) {
                      [&s](int) { s.fill_screen = !s.fill_screen; }});
         r.push_back({"Field of view", std::to_string(s.fov) + "%",
                      "Adjusts 3D camera FOV (100% = default, higher = wider view).",
-                     [&s](int d) { s.fov = std::clamp(s.fov + d * 10, 70, 140); }});
+                     [&s](int d) { s.fov = std::clamp(s.fov + d * 10, 70, 200); }});
         {
             static const std::vector<std::string> pip_names = {"Off", "When it changes", "Always"},
                                                    corners = {"Top right", "Top left", "Bottom right", "Bottom left"},
@@ -355,11 +361,49 @@ std::vector<Row> rows(Page p) {
                                                     : "",
                          profile::has_focus_rules() ? std::function<void(int)>([&s](int) { s.auto_focus = !s.auto_focus; })
                                                     : nullptr});
-            if (profile::has_hud())
+            if (profile::has_hud() || g_game.program_id == 0x0004000000125600ull)
                 r.push_back({"Extra HUD", hud_names[s.hud],
-                             "What the bottom screen shows during play, over the top screen. E (or a left stick click) "
-                             "uses the stored item.",
+                             "What the bottom screen shows during play, over the top screen.",
                              [&s](int d) { cycle(s.hud, {0, 1, 2}, d); }});
+            if (touch::enabled()) {
+                r.push_back({"Controls size", std::to_string(s.touch_scale) + "%",
+                             "Size of virtual touch buttons and sticks.",
+                             [&s](int d) {
+                                 s.touch_scale = std::clamp(s.touch_scale + d * 10, 50, 180);
+                                 touch::invalidate_layout();
+                             }});
+                r.push_back({"Controls opacity", std::to_string(s.touch_opacity) + "%",
+                             "Transparency of virtual touch controls.",
+                             [&s](int d) { s.touch_opacity = std::clamp(s.touch_opacity + d * 5, 15, 100); }});
+                r.push_back({"Edit controls layout", "", "Drag virtual controls anywhere on screen.", nullptr, [] {
+                                 settings_save();
+                                 hud::set_editing(false);
+                                 touch::set_editing(true);
+                                 toggle();
+                             }});
+                r.push_back({"Reset controls layout", "", "Restore default positions, size, and opacity.", nullptr, [] {
+                                 touch::reset_layout();
+                                 say("Controls layout reset");
+                             }});
+            }
+            if (g_game.program_id == 0x0004000000125600ull) {
+                r.push_back({"HUD size", std::to_string(s.hud_scale) + "%",
+                             "Size of hearts, magic, rupees, and D-Pad HUD.",
+                             [&s](int d) { s.hud_scale = std::clamp(s.hud_scale + d * 10, 50, 180); }});
+                r.push_back({"HUD opacity", std::to_string(s.hud_opacity) + "%",
+                             "Transparency of the top-screen HUD.",
+                             [&s](int d) { s.hud_opacity = std::clamp(s.hud_opacity + d * 5, 15, 100); }});
+                r.push_back({"Edit HUD layout", "", "Drag hearts, magic, rupees, and D-Pad HUD.", nullptr, [] {
+                                 settings_save();
+                                 touch::set_editing(false);
+                                 hud::set_editing(true);
+                                 toggle();
+                             }});
+                r.push_back({"Reset HUD layout", "", "Restore default HUD positions, size, and opacity.", nullptr, [] {
+                                 hud::reset_layout();
+                                 say("HUD layout reset");
+                             }});
+            }
         }
 #if !TARGET_OS_IOS && !defined(__ANDROID__)
         r.push_back({"Fullscreen", onoff(s.fullscreen), "", [&s](int) {

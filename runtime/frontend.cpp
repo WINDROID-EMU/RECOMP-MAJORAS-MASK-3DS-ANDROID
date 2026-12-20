@@ -453,7 +453,12 @@ static float present_factor() {
 // auto scale: the smallest internal scale that covers the window's pixels, once the size has settled, lowered
 // while the GPU is saturated (a heavy game at a high scale would otherwise drop its own frames)
 static void update_auto_scale() {
+#ifdef __ANDROID__
+    // mobile: start at the lowest scale and only raise it while the GPU has headroom
+    static int pending, stable, load_cap = 1, hot, cool;
+#else
     static int pending, stable, load_cap = kMaxAutoScale, hot, cool;
+#endif
     static u64 frames_before;
     if (scale_mode != 0) return;
     if (frame_count % 60 == 0 && !paused) {
@@ -1219,9 +1224,10 @@ static void present() {
     }
     // the HUD over the top screen: the bottom screen's information when it is out of sight (or always)
     const bool bottom_seen = window2 || (pl.bottom.w && (pl.pip != 1 || pl.alpha > 0.5f));
-    if (pl.top.w && pl.pip != 0 && (g_settings.hud == 2 || (g_settings.hud == 1 && !bottom_seen))) hud::draw(renderer, pl.top);
+    if (hud::editing() || (pl.top.w && pl.pip != 0 && (g_settings.hud == 2 || (g_settings.hud == 1 && !bottom_seen))))
+        hud::draw(renderer, pl.top);
     onescreen::draw(renderer, t_bottom, f);
-    if (touch::enabled() && !menu::is_open() && !menu::keyboard_open()) touch::draw();
+    if (touch::enabled() && !menu::is_open() && !menu::keyboard_open() && !hud::editing()) touch::draw();
     menu::draw();
     write_window_shot(renderer, "window");
     present_renderer(renderer);
@@ -1799,6 +1805,9 @@ void frontend_run() {
                 continue;
             }
             if (menu::handle_event(ev)) continue;
+            if (!menu::is_open() && !menu::keyboard_open() && hud::editing() &&
+                hud::handle_event(ev, placement.top, window, renderer))
+                continue;
             if (touch::enabled()) {  // fingers; the mouse events iOS makes from them were only for the menu
                 if (!menu::is_open() && !menu::keyboard_open() && touch::handle_event(ev)) continue;
                 if (((ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN || ev.type == SDL_EVENT_MOUSE_BUTTON_UP) && ev.button.which == SDL_TOUCH_MOUSEID) ||
@@ -1889,7 +1898,7 @@ void frontend_run() {
         update_auto_scale();
         menu::update();
         if (menu::is_open() && !paused) touch::reset();  // (fingers lifted while it is open are not seen)
-        paused = menu::is_open();
+        paused = menu::is_open() || touch::editing() || hud::editing();
         if (in_background) {  // (iOS) until the app is back on screen
             std::this_thread::sleep_for(milliseconds(50));
             next_vblank = steady_clock::now();
@@ -1914,6 +1923,20 @@ void frontend_run() {
             s16 sx, sy;
             poll_input(b, cx, cy, touch, tx, ty, sx, sy);
             if (paused || menu::keyboard_open()) b = 0, cx = cy = sx = sy = 0, touch = false;
+            if (g_game.program_id == 0x0004000000125600ull) {
+                // MM3D (Project Restoration): UpdatePadState maps ZR+X -> TouchscreenButton::I (slot 1)
+                // and ZR+Y -> TouchscreenButton::II (slot 2). Keep raw ZL/ZR on the Ocarina screen (L/R).
+                const u32 ocarina_screen = r32(0x00656B1Cu);
+                const u32 active_screen = r32(0x0072F5BCu + 0x08u);
+                const bool in_ocarina = ocarina_screen && active_screen == ocarina_screen;
+                if (!in_ocarina) {
+                    const bool zl = (b & BTN_ZL) != 0;
+                    const bool zr = (b & BTN_ZR) != 0;
+                    b &= ~(BTN_ZL | BTN_ZR);
+                    if (zl) b |= BTN_ZR | BTN_X;  // Slot I (1)
+                    if (zr) b |= BTN_ZR | BTN_Y;  // Slot II (2)
+                }
+            }
             {
                 std::lock_guard<std::mutex> lk(input_m);
                 input_now = {b, cx, cy, touch, tx, ty, sx, sy};

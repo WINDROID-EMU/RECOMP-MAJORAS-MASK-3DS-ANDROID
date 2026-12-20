@@ -35,6 +35,7 @@ void settings_load() {
     num("scale", s.scale);
     num("msaa", s.msaa);
     num("aniso", s.aniso);
+    num("gpu_perf", s.gpu_perf);
     num("layout", s.layout);
     num("fullscreen", s.fullscreen);
     num("split", s.split);
@@ -66,12 +67,35 @@ void settings_load() {
     num("free_camera", s.free_camera);
     num("camera_invert_y", s.camera_invert_y);
     num("fov", s.fov);
+    num("touch_scale", s.touch_scale);
+    num("touch_opacity", s.touch_opacity);
+    num("touch_custom", s.touch_custom);
+    for (int i = 0; i < 13; i++) {
+        char key[32];
+        snprintf(key, sizeof key, "touch_pos_%d", i);
+        auto it = kv.find(key);
+        if (it != kv.end()) sscanf(it->second.c_str(), "%d,%d", &s.touch_pos[i][0], &s.touch_pos[i][1]);
+    }
+    num("hud_scale", s.hud_scale);
+    num("hud_opacity", s.hud_opacity);
+    num("hud_custom", s.hud_custom);
+    for (int i = 0; i < 4; i++) {
+        char key[32];
+        snprintf(key, sizeof key, "hud_pos_%d", i);
+        auto it = kv.find(key);
+        if (it != kv.end()) sscanf(it->second.c_str(), "%d,%d", &s.hud_pos[i][0], &s.hud_pos[i][1]);
+    }
     s.scale = std::clamp(s.scale, 0, 4);
+    s.gpu_perf = std::clamp(s.gpu_perf, 0, 3);
     s.layout = std::max(s.layout, 0);  // (the frontend clamps it to its layouts)
     s.speed = std::clamp(s.speed, 25, 400);
     s.volume = std::clamp(s.volume, 0, 100);
     s.aim_speed = std::clamp(s.aim_speed, 25, 400);
-    s.fov = std::clamp(s.fov, 70, 140);
+    s.fov = std::clamp(s.fov, 70, 200);
+    s.touch_scale = std::clamp(s.touch_scale, 50, 180);
+    s.touch_opacity = std::clamp(s.touch_opacity, 15, 100);
+    s.hud_scale = std::clamp(s.hud_scale, 50, 180);
+    s.hud_opacity = std::clamp(s.hud_opacity, 15, 100);
     s.pip = std::clamp(s.pip, 0, 2);
     s.pip_corner = std::clamp(s.pip_corner, 0, 3);
     s.pip_size = std::clamp(s.pip_size, 15, 80);
@@ -85,7 +109,8 @@ void settings_save() {
     const Settings &s = g_settings;
     std::ofstream f(settings_path());
     f << "# written by the in-game menu (Esc)\n"
-      << "scale=" << s.scale << "\nmsaa=" << s.msaa << "\naniso=" << s.aniso << "\nlayout=" << s.layout
+      << "scale=" << s.scale << "\nmsaa=" << s.msaa << "\naniso=" << s.aniso << "\ngpu_perf=" << s.gpu_perf
+      << "\nlayout=" << s.layout
       << "\nfullscreen=" << s.fullscreen << "\nsplit=" << s.split << "\nfullscreen2=" << s.fullscreen2
       << "\nwindow=" << s.geom[0] << ',' << s.geom[1] << ',' << s.geom[2] << ',' << s.geom[3]
       << "\nwindow2=" << s.geom2[0] << ',' << s.geom2[1] << ',' << s.geom2[2] << ',' << s.geom2[3] << "\nspeed=" << s.speed << "\nunlock_fps=" << s.unlock_fps << "\nvolume=" << s.volume
@@ -94,7 +119,16 @@ void settings_save() {
       << "\npip=" << s.pip << "\nfill_screen=" << s.fill_screen << "\npip_corner=" << s.pip_corner << "\npip_x=" << s.pip_x << "\npip_y=" << s.pip_y
       << "\npip_size=" << s.pip_size << "\nauto_focus=" << s.auto_focus << "\nhud=" << s.hud
       << "\ntex_filter=" << s.tex_filter << "\nitem_stacks=" << s.stack_items << "\naim_speed=" << s.aim_speed
-      << "\nfree_camera=" << s.free_camera << "\ncamera_invert_y=" << s.camera_invert_y << "\nfov=" << s.fov << "\n";
+      << "\nfree_camera=" << s.free_camera << "\ncamera_invert_y=" << s.camera_invert_y << "\nfov=" << s.fov
+      << "\ntouch_scale=" << s.touch_scale << "\ntouch_opacity=" << s.touch_opacity
+      << "\ntouch_custom=" << s.touch_custom;
+    for (int i = 0; i < 13; i++)
+        f << "\ntouch_pos_" << i << "=" << s.touch_pos[i][0] << ',' << s.touch_pos[i][1];
+    f << "\nhud_scale=" << s.hud_scale << "\nhud_opacity=" << s.hud_opacity
+      << "\nhud_custom=" << s.hud_custom;
+    for (int i = 0; i < 4; i++)
+        f << "\nhud_pos_" << i << "=" << s.hud_pos[i][0] << ',' << s.hud_pos[i][1];
+    f << "\n";
 }
 
 // ---- saves

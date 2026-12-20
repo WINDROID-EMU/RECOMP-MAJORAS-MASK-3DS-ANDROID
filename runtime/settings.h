@@ -10,8 +10,15 @@
 
 struct Settings {
     int scale = 0;          // internal resolution: 0 auto (from the window), 1-4
+#if defined(__ANDROID__)
+    int msaa = 1;           // TBDR mobile GPUs: MSAA resolves and anisotropy cost bandwidth
+    int aniso = 1;
+#else
     int msaa = 4;           // samples per pixel: 1 (off), 2, 4, 8 (applies at launch)
     int aniso = 16;         // max anisotropy: 1 (off), 2, 4, 8, 16 (applies at launch)
+#endif
+    int gpu_perf = 0;       // fragment-pipeline shortcuts: 0 off, 1 no fog/lighting/alpha test, 2 no textures,
+                            // 3 no blending (see runtime/gpu/perf.cpp; takes effect on the next draw)
 #if TARGET_OS_IOS || defined(__ANDROID__)
     int layout = 6;  // the layout table in frontend.cpp (0 stacked, 1 top screen only, ... 6 touch)
 #else
@@ -46,7 +53,17 @@ struct Settings {
     bool stack_items = true;   // stacks in the pockets, for games whose profile has them (runtime/stacks.cpp)
     bool free_camera = true;       // the right stick turns the camera, for games whose profile has it (freecam.cpp)
     bool camera_invert_y = false;  // ...pushed up, it looks down
-    int fov = 100;                 // field of view scale in percent (70..140; 100 = game default)
+    int fov = 100;                 // field of view scale in percent (70..200; 100 = game default)
+    // virtual touch controls customization
+    int touch_scale = 100;         // percent (50..180)
+    int touch_opacity = 85;        // percent (15..100)
+    bool touch_custom = false;     // true when any control was dragged in the editor
+    int touch_pos[13][2] = {};     // normalized (0..1000) centers: A,B,X,Y,L,ZL,R,ZR,START,SELECT,PAD,PAD2,DPAD
+    // top-screen HUD customization (MM3D)
+    int hud_scale = 100;           // percent (50..180)
+    int hud_opacity = 100;         // percent (15..100)
+    bool hud_custom = false;       // true when any HUD element was dragged in the editor
+    int hud_pos[4][2] = {};        // normalized (0..1000) anchors: hearts, magic, rupees, dpad
 };
 
 extern Settings g_settings;
