@@ -1,6 +1,7 @@
 package org.recomp3ds.mm3d;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.database.Cursor;
@@ -18,6 +19,8 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.animation.AlphaAnimation;
+import android.view.animation.Animation;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
@@ -157,62 +160,85 @@ public class LauncherActivity extends Activity {
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(0xFF8C49B8);
 
-        // Uploaded Majora's Mask hero banner background
+        // Uploaded Majora's Mask hero banner background (full-screen, clean)
         ImageView banner = new ImageView(this);
         banner.setImageResource(R.drawable.mm3d_banner);
         banner.setScaleType(ImageView.ScaleType.CENTER_CROP);
         root.addView(banner, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        // Subtle dark scrim on the right panel for crisp readability
-        View scrim = new View(this);
+        // Subtle bottom gradient so the blinking prompt stays crisp
+        View bottomScrim = new View(this);
         GradientDrawable grad = new GradientDrawable(
-            GradientDrawable.Orientation.LEFT_RIGHT,
-            new int[] { 0x15140C1E, 0x77140C1E, 0xD8140C1E });
-        scrim.setBackground(grad);
-        root.addView(scrim, new FrameLayout.LayoutParams(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            new int[] { 0x00000000, 0x00000000, 0x88140C1E });
+        bottomScrim.setBackground(grad);
+        root.addView(bottomScrim, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        // Bottom-left title pill
-        LinearLayout titleBox = new LinearLayout(this);
-        titleBox.setOrientation(LinearLayout.VERTICAL);
-        titleBox.setPadding(dp(24), dp(16), dp(24), dp(20));
-        TextView badge = new TextView(this);
-        badge.setText("ARM64 NATIVE • 3DSRECOMP");
-        badge.setTextColor(0xFFE9D5FF);
-        badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        badge.setTypeface(Typeface.DEFAULT_BOLD);
-        TextView sub = new TextView(this);
-        sub.setText("Moto G100 • Adreno 650 / Turnip");
-        sub.setTextColor(0xCCFFFFFF);
-        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        titleBox.addView(badge);
-        titleBox.addView(sub);
-        FrameLayout.LayoutParams tlp = new FrameLayout.LayoutParams(
+        // Keep status lines ready for the gear settings dialog
+        statusGame = makeStatusLine();
+        statusDriver = makeStatusLine();
+        statusShaders = makeStatusLine();
+        statusPerm = makeStatusLine();
+        btnPerm = makeButton("Permitir Gerenciar Arquivos", 0xFF4B2E6B, Color.WHITE);
+        btnPerm.setOnClickListener(v -> requestManageStorage());
+
+        // Tap anywhere on the home screen to start the game
+        root.setClickable(true);
+        root.setOnClickListener(v -> launchGame());
+
+        // Top-right gear button opening the settings dialog
+        TextView gearBtn = new TextView(this);
+        gearBtn.setText("⚙");
+        gearBtn.setTextColor(Color.WHITE);
+        gearBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24);
+        gearBtn.setGravity(Gravity.CENTER);
+        gearBtn.setBackground(roundRect(0x881B1126, 24, 0x88E9D5FF, 1));
+        gearBtn.setContentDescription("Configurações");
+        gearBtn.setOnClickListener(v -> openSettingsDialog());
+        FrameLayout.LayoutParams glp = new FrameLayout.LayoutParams(dp(48), dp(48), Gravity.TOP | Gravity.END);
+        glp.topMargin = dp(18);
+        glp.rightMargin = dp(20);
+        root.addView(gearBtn, glp);
+
+        // Blinking "TOQUE NA TELA" prompt at bottom-center
+        TextView tapPrompt = new TextView(this);
+        tapPrompt.setText("TOQUE NA TELA");
+        tapPrompt.setTextColor(Color.WHITE);
+        tapPrompt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        tapPrompt.setTypeface(Typeface.DEFAULT_BOLD);
+        tapPrompt.setLetterSpacing(0.22f);
+        tapPrompt.setShadowLayer(10f, 0f, 2f, 0xCC000000);
+        tapPrompt.setPadding(dp(16), dp(8), dp(16), dp(26));
+        AlphaAnimation blink = new AlphaAnimation(0.22f, 1.0f);
+        blink.setDuration(850);
+        blink.setRepeatMode(Animation.REVERSE);
+        blink.setRepeatCount(Animation.INFINITE);
+        tapPrompt.startAnimation(blink);
+        FrameLayout.LayoutParams plp = new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-            Gravity.BOTTOM | Gravity.START);
-        root.addView(titleBox, tlp);
+            Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        root.addView(tapPrompt, plp);
 
-        // Right floating control card
-        ScrollView scroll = new ScrollView(this);
-        scroll.setVerticalScrollBarEnabled(false);
-        FrameLayout.LayoutParams slp = new FrameLayout.LayoutParams(
-            dp(320), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.END | Gravity.CENTER_VERTICAL);
-        slp.rightMargin = dp(20);
-        slp.topMargin = dp(12);
-        slp.bottomMargin = dp(12);
+        setContentView(root);
+        refreshStatus();
+    }
 
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(roundRect(0xD41B1126, 16, 0x55C084FC, 1));
-        card.setPadding(dp(16), dp(16), dp(16), dp(12));
+    private void openSettingsDialog() {
+        refreshStatus();
+        AlertDialog.Builder builder = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(roundRect(0xF01B1126, 16, 0x66C084FC, 1));
+        box.setPadding(dp(18), dp(16), dp(18), dp(12));
 
-        TextView cardTitle = new TextView(this);
-        cardTitle.setText("Majora's Mask 3D");
-        cardTitle.setTextColor(Color.WHITE);
-        cardTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
-        cardTitle.setTypeface(Typeface.DEFAULT_BOLD);
-        card.addView(cardTitle);
+        TextView title = new TextView(this);
+        title.setText("Configurações");
+        title.setTextColor(Color.WHITE);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        box.addView(title);
 
         LinearLayout statusBox = new LinearLayout(this);
         statusBox.setOrientation(LinearLayout.VERTICAL);
@@ -224,49 +250,59 @@ public class LauncherActivity extends Activity {
         stlp.bottomMargin = dp(12);
         statusBox.setLayoutParams(stlp);
 
-        statusGame = makeStatusLine();
-        statusDriver = makeStatusLine();
-        statusShaders = makeStatusLine();
-        statusPerm = makeStatusLine();
-        statusBox.addView(statusGame);
-        statusBox.addView(statusDriver);
-        statusBox.addView(statusShaders);
-        statusBox.addView(statusPerm);
-        card.addView(statusBox);
+        for (View child : new View[] { statusGame, statusDriver, statusShaders, statusPerm }) {
+            if (child.getParent() instanceof ViewGroup) ((ViewGroup) child.getParent()).removeView(child);
+            statusBox.addView(child);
+        }
+        box.addView(statusBox);
 
-        Button btnPlay = makeButton("▶  JOGAR", 0xFF9333EA, Color.WHITE);
-        btnPlay.setOnClickListener(v -> launchGame());
-        card.addView(btnPlay);
+        ScrollView sc = new ScrollView(this);
+        LinearLayout buttons = new LinearLayout(this);
+        buttons.setOrientation(LinearLayout.VERTICAL);
 
-        Button btnDriver = makeButton("Driver Turnip (.zip / .so)", 0xFF312144, Color.WHITE);
-        btnDriver.setOnClickListener(v -> pickDriverFile());
-        card.addView(btnDriver);
+        AlertDialog dialog = builder.setView(box).create();
+        if (dialog.getWindow() != null) {
+            dialog.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
+        }
+
+        Button btnDriver = makeButton("Carregar Driver (.zip / .so)", 0xFF312144, Color.WHITE);
+        btnDriver.setOnClickListener(v -> {
+            dialog.dismiss();
+            pickDriverFile();
+        });
+        buttons.addView(btnDriver);
 
         Button btnGame = makeButton("Carregar Pasta do Jogo", 0xFF312144, Color.WHITE);
-        btnGame.setOnClickListener(v -> pickGameFolder());
-        card.addView(btnGame);
+        btnGame.setOnClickListener(v -> {
+            dialog.dismiss();
+            pickGameFolder();
+        });
+        buttons.addView(btnGame);
 
-        btnPerm = makeButton("Permitir Gerenciar Arquivos", 0xFF4B2E6B, Color.WHITE);
-        btnPerm.setOnClickListener(v -> requestManageStorage());
-        card.addView(btnPerm);
-
-        Button btnResetDriver = makeButton("Usar Driver Vulkan do Sistema", 0xFF241833, 0xFFD8CBE8);
+        Button btnResetDriver = makeButton("Usar Driver do Sistema", 0xFF241833, 0xFFD8CBE8);
         btnResetDriver.setOnClickListener(v -> {
             prefs.edit()
                 .putBoolean(KEY_DRIVER_DISABLED, true)
                 .remove(KEY_DRIVER_LIB)
-                .putString(KEY_DRIVER_LABEL, "Sistema (fallback software)")
+                .putString(KEY_DRIVER_LABEL, "Sistema")
                 .apply();
             refreshStatus();
-            Toast.makeText(this, "Driver customizado desativado", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Driver do sistema ativado", Toast.LENGTH_SHORT).show();
         });
-        card.addView(btnResetDriver);
+        buttons.addView(btnResetDriver);
 
-        scroll.addView(card);
-        root.addView(scroll, slp);
-        setContentView(root);
+        if (btnPerm.getParent() instanceof ViewGroup) ((ViewGroup) btnPerm.getParent()).removeView(btnPerm);
+        buttons.addView(btnPerm);
 
-        refreshStatus();
+        Button btnClose = makeButton("Fechar", 0xFF4B2E6B, Color.WHITE);
+        btnClose.setOnClickListener(v -> dialog.dismiss());
+        buttons.addView(btnClose);
+
+        sc.addView(buttons);
+        box.addView(sc);
+
+        dialog.setOnDismissListener(d -> applyImmersiveFullscreen());
+        dialog.show();
     }
 
     @Override
