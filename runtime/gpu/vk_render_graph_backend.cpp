@@ -1,15 +1,16 @@
-// Adaptador do render graph do Granite para a interface HwBackend do 3dsrecomp.
+// Adaptador do render graph do 3dsrecomp para a interface HwBackend.
 // Fase 1: integração inicial.
 //
-// Este arquivo é um esqueleto que compila e registra o backend "render-graph"
-// na interface HwBackend. As funções individuais serão implementadas à medida
-// que o nosso próprio render graph (vk_render_graph.h/.cpp) for desenvolvido.
+// Este arquivo registra o backend "render-graph" na interface HwBackend e
+// começa a converter o fluxo de vk_flush() para um render graph declarativo.
 //
-// Não depende do Granite externo (evita problemas de versão de headers Vulkan).
+// Não depende do Granite externo (evita problemas de versão de headers Vulkan;
+// o Granite requer Vulkan 1.4+; o sistema alvo tem Vulkan 1.3).
 
 #include "gpu/vk_render_graph_backend.h"
 
 #include "gpu/pica.h"
+#include "gpu/vk_render_graph.h"
 
 #include <cstdio>
 #include <mutex>
@@ -22,6 +23,8 @@ namespace gpu {
 struct RGContext {
     bool active = false;
     std::mutex mtx;
+    RenderGraph graph;          // render graph do frame atual
+    VkDevice device = VK_NULL_HANDLE;  // device Vulkan (setado em rg_init)
 };
 
 // Contexto global (única instância por processo).
@@ -31,15 +34,26 @@ static RGContext g_rg_ctx;
 static bool rg_init() {
     std::lock_guard<std::mutex> lk(g_rg_ctx.mtx);
     if (g_rg_ctx.active) return true;
-    // TODO: inicializar device Vulkan + nosso render graph leve.
+    // TODO: inicializar device Vulkan (envolver VkDevice existente ou criar
+    //       novo). Por enquanto, o backend não fica ativo para não quebrar
+    //       o build com vulkan.cpp ainda como backend principal.
     g_rg_ctx.active = false;
     return false;
 }
 
 static void rg_flush(const RTConfig &rt, const MBatch &b) {
-    // TODO: converter o MBatch em nós de render graph.
+    // TODO: converter o MBatch em nós de render graph:
+    //   - recurso de cor (rt.color_addr) -> image output
+    //   - recurso de profundidade (rt.depth_addr) -> image output (opcional)
+    //   - passe de restauração (se MSAA + single-sample inválido)
+    //   - passe de compute (vertex shading, se houver mb.jobs)
+    //   - passe de desenho principal (graphics pipeline por segmento)
+    //   - passe de write-back eager (se aplicável)
+    //
+    // Depois: graph.bake(), graph.setup_frame(), graph.record(), submit.
     (void)rt;
     (void)b;
+    (void)g_rg_ctx.graph;
 }
 
 static const void *rg_vs_kernel(const ShaderProgram *p, u32 entry, const ShaderSetup &s) {
