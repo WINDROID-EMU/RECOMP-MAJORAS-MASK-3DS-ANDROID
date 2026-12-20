@@ -199,6 +199,16 @@ static const GuestEntry *lookup_cached(u32 addr) {
 static std::mutex lazy_m;
 static std::map<u32, GuestEntry> lazy_map;
 
+// No-op entry for null/invalid function pointers (addr 0, below CODE_BASE).
+// Instead of crashing when guest code jumps to address 0, we return a no-op
+// that lets execution continue.
+static void noop_fn(CPU *c, u32 entry) {
+    (void)c;
+    (void)entry;
+    // Do nothing: this is a stub for invalid/null function pointers.
+}
+static const GuestEntry noop_entry = {0, noop_fn, 0};
+
 static const GuestEntry *lazy_lookup(u32 addr) {
     std::lock_guard<std::mutex> lk(lazy_m);
     auto it = lazy_map.find(addr);
@@ -249,8 +259,7 @@ static const GuestEntry *dispatch_miss(CPU *c) {
     }
     LOG("[lazy] no code at %08x (lr=%08x)\n", addr, c->r[14]);
     if (addr < mem::CODE_BASE)  // a null (or near-null) function pointer: nothing to recompile
-        FATAL("jump to %08x (lr=%08x sp=%08x r0=%08x r1=%08x r2=%08x r3=%08x r4=%08x)\n", addr, c->r[14], c->r[13],
-              c->r[0], c->r[1], c->r[2], c->r[3], c->r[4]);
+        return &noop_entry;  // let execution continue instead of crashing
     if (lazy_compile(addr) || ((addr & 1) && lazy_compile(addr & ~1u))) {
         if (auto e = lazy_lookup(addr)) return e;
     }
