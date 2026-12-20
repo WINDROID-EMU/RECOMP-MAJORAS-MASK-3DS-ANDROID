@@ -448,9 +448,70 @@ void RenderGraph::build_render_pass_info() {
 
 void RenderGraph::record_physical_pass(VkCommandBuffer cmd,
                                        const PhysicalPass &pp) {
-    // TODO: gravar vkCmdBeginRendering, draws, vkCmdEndRendering.
-    (void)cmd;
-    (void)pp;
+    const auto &node = passes_[pp.pass_id];
+
+    // Monta VkRenderingAttachmentInfo para color e depth/stencil.
+    VkRenderingAttachmentInfo ca{};
+    ca.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+    ca.imageView = VK_NULL_HANDLE;
+    ca.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    ca.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    ca.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+
+    if (node.color.texture != kInvalidResource &&
+        node.color.texture < resources_.size()) {
+        ca.imageView = resources_[node.color.texture].view;
+        ca.loadOp = (node.color.load_op == RgLoadOp::Clear)
+            ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
+        ca.storeOp = (node.color.store_op == RgStoreOp::Store)
+            ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        ca.clearValue.color.uint32[0] = node.color.clear_color;
+        ca.clearValue.color.uint32[1] = node.color.clear_color;
+        ca.clearValue.color.uint32[2] = node.color.clear_color;
+        ca.clearValue.color.uint32[3] = node.color.clear_color;
+    }
+
+    VkRenderingAttachmentInfo da{};
+    da.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+    da.imageView = VK_NULL_HANDLE;
+    da.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+    da.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    da.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+
+    if (node.depth_stencil.has_value() &&
+        node.depth_stencil->texture != kInvalidResource &&
+        node.depth_stencil->texture < resources_.size()) {
+        da.imageView = resources_[node.depth_stencil->texture].view;
+        da.loadOp = (node.depth_stencil->depth_load_op == RgLoadOp::Clear)
+            ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
+        da.storeOp = (node.depth_stencil->depth_store_op == RgStoreOp::Store)
+            ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        da.clearValue.depthStencil.depth = node.depth_stencil->clear_depth;
+        da.clearValue.depthStencil.stencil = node.depth_stencil->clear_stencil;
+    }
+
+    VkRenderingInfo ri{};
+    ri.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+    ri.renderArea.extent.width = node.width;
+    ri.renderArea.extent.height = node.height;
+    ri.layerCount = 1;
+    ri.colorAttachmentCount = (ca.imageView != VK_NULL_HANDLE) ? 1 : 0;
+    ri.pColorAttachments = (ca.imageView != VK_NULL_HANDLE) ? &ca : nullptr;
+    ri.pDepthAttachment = (da.imageView != VK_NULL_HANDLE) ? &da : nullptr;
+    ri.pStencilAttachment = (da.imageView != VK_NULL_HANDLE) ? &da : nullptr;
+
+    vkCmdBeginRendering(cmd, &ri);
+
+    // Para cada draw segment, grava comandos de desenho.
+    // TODO: bind pipeline, dynamic state, push descriptors, etc.
+    // Por enquanto, só faz vkCmdDraw (sem pipeline vinculado - placeholder).
+    for (const auto &draw : node.draws) {
+        if (draw.index_count > 0 && draw.ds != nullptr) {
+            vkCmdDraw(cmd, draw.index_count, 1, draw.first_index, 0);
+        }
+    }
+
+    vkCmdEndRendering(cmd);
 }
 
 }  // namespace gpu
