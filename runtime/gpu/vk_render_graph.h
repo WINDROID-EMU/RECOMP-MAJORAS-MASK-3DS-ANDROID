@@ -122,11 +122,22 @@ private:
         ResourceDesc desc;
         VkImage image = VK_NULL_HANDLE;
         VkImageView view = VK_NULL_HANDLE;
-        VkImage memory = VK_NULL_HANDLE;   // VkDeviceMemory para imagens
+        VkDeviceMemory memory = VK_NULL_HANDLE;
         VkBuffer buffer = VK_NULL_HANDLE;
         VkDeviceMemory buf_memory = VK_NULL_HANDLE;
         bool external = false;
         u32 frame_version = 0;
+        // Quais passes lêem/escrevem este recurso (preenchido em bake()).
+        std::unordered_set<unsigned> read_passes;
+        std::unordered_set<unsigned> write_passes;
+        const std::unordered_set<unsigned> &get_read_passes() const {
+            return read_passes;
+        }
+        const std::unordered_set<unsigned> &get_write_passes() const {
+            return write_passes;
+        }
+        std::unordered_set<unsigned> &get_read_passes() { return read_passes; }
+        std::unordered_set<unsigned> &get_write_passes() { return write_passes; }
     };
 
     struct PhysicalPass {
