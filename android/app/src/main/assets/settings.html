@@ -1,0 +1,882 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Opções</title>
+  <style>
+    :root {
+      --bg-base: #0b0d11;
+      --bg-surface: #12151c;
+      --bg-row: rgba(255, 255, 255, 0.025);
+      --bg-row-hover: rgba(255, 255, 255, 0.065);
+      --bg-input: #090b0f;
+      --border-hairline: rgba(255, 255, 255, 0.08);
+      --border-strong: rgba(255, 255, 255, 0.18);
+      --accent: #38bdf8;
+      --accent-soft: rgba(56, 189, 248, 0.14);
+      --success: #34d399;
+      --danger: #f87171;
+      --text-primary: #f1f5f9;
+      --text-secondary: #94a3b8;
+      --text-muted: #64748b;
+      --radius: 4px;
+      --radius-md: 6px;
+      --transition: 0.15s ease;
+    }
+
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; user-select: none; }
+    input, select, button, textarea { font-family: inherit; user-select: auto; }
+
+    html, body {
+      margin: 0; padding: 0; width: 100%; height: 100%;
+      background:
+        radial-gradient(ellipse at 78% 12%, rgba(56, 189, 248, 0.06) 0%, transparent 45%),
+        radial-gradient(ellipse at 15% 88%, rgba(30, 41, 59, 0.28) 0%, transparent 50%),
+        linear-gradient(160deg, #0b0d11 0%, #101319 52%, #090b0f 100%);
+      color: var(--text-primary);
+      font-family: "Segoe UI", "Inter", system-ui, -apple-system, Roboto, sans-serif;
+      overflow: hidden;
+    }
+
+    .pc-shell {
+      display: grid;
+      grid-template-columns: 220px 1fr;
+      grid-template-rows: 1fr 58px;
+      grid-template-areas:
+        "sidebar content"
+        "footer footer";
+      width: 100%; height: 100%;
+    }
+
+    .pc-sidebar {
+      grid-area: sidebar;
+      background: rgba(12, 15, 20, 0.78);
+      border-right: 1px solid var(--border-hairline);
+      padding: 28px 0 20px;
+      display: flex; flex-direction: column; justify-content: space-between;
+      overflow-y: auto;
+    }
+
+    .sidebar-label {
+      padding: 0 24px 12px;
+      font-size: 11px; font-weight: 700; letter-spacing: 0.22em;
+      text-transform: uppercase; color: var(--text-muted);
+    }
+
+    .nav-list { display: flex; flex-direction: column; gap: 2px; }
+
+    .nav-tab {
+      position: relative;
+      display: flex; align-items: center; gap: 12px;
+      width: 100%; padding: 14px 24px;
+      border: none; background: transparent;
+      color: var(--text-secondary);
+      font-size: 13px; font-weight: 700; letter-spacing: 0.14em;
+      text-transform: uppercase; cursor: pointer;
+      transition: var(--transition); text-align: left;
+    }
+
+    .nav-tab svg { width: 17px; height: 17px; opacity: 0.7; flex-shrink: 0; }
+    .nav-tab:hover { background: rgba(255, 255, 255, 0.04); color: var(--text-primary); }
+    .nav-tab.active {
+      background: linear-gradient(90deg, rgba(56, 189, 248, 0.14) 0%, transparent 95%);
+      color: #ffffff;
+    }
+    .nav-tab.active::before {
+      content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px;
+      background: var(--accent); box-shadow: 0 0 12px rgba(56, 189, 248, 0.75);
+    }
+    .nav-tab.active svg { opacity: 1; color: var(--accent); }
+
+    .pc-content {
+      grid-area: content;
+      padding: 26px 34px 26px;
+      overflow-y: auto;
+    }
+
+    .tab-panel { display: none; max-width: 920px; animation: pcFade 0.16s ease; }
+    .tab-panel.active { display: block; }
+    @keyframes pcFade {
+      from { opacity: 0; transform: translateX(8px); }
+      to { opacity: 1; transform: translateX(0); }
+    }
+
+    .section-heading {
+      display: flex; align-items: baseline; justify-content: space-between;
+      border-bottom: 1px solid var(--border-strong);
+      padding-bottom: 10px; margin-bottom: 16px;
+    }
+    .section-heading h2 {
+      margin: 0; font-size: 16px; font-weight: 700; letter-spacing: 0.16em;
+      text-transform: uppercase; color: #ffffff;
+    }
+    .section-heading span {
+      font-size: 10.5px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--text-muted);
+    }
+
+    .option-list { display: flex; flex-direction: column; border-top: 1px solid var(--border-hairline); }
+
+    .option-row {
+      display: grid; grid-template-columns: minmax(200px, 1.1fr) minmax(220px, 1fr);
+      align-items: center; gap: 20px;
+      padding: 13px 16px;
+      border-bottom: 1px solid var(--border-hairline);
+      background: var(--bg-row);
+      transition: background var(--transition), border-color var(--transition);
+    }
+    .option-row:hover { background: var(--bg-row-hover); box-shadow: inset 2px 0 0 var(--accent); }
+
+    .option-meta { display: flex; flex-direction: column; gap: 2px; }
+    .option-name {
+      font-size: 12.5px; font-weight: 600; letter-spacing: 0.08em;
+      text-transform: uppercase; color: var(--text-primary);
+    }
+    .option-desc { font-size: 11.5px; color: var(--text-secondary); line-height: 1.35; }
+    .option-control { display: flex; align-items: center; justify-content: flex-end; gap: 10px; width: 100%; }
+
+    .pc-select, .pc-input {
+      width: 100%; padding: 9px 12px;
+      border-radius: var(--radius);
+      border: 1px solid var(--border-strong);
+      background: var(--bg-input);
+      color: var(--text-primary);
+      font-size: 12.5px; font-weight: 500; outline: none;
+      transition: var(--transition);
+    }
+    .pc-select:focus, .pc-input:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.22);
+    }
+
+    .pc-btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+      padding: 8px 14px; border-radius: var(--radius);
+      border: 1px solid var(--border-strong);
+      background: rgba(255, 255, 255, 0.05);
+      color: var(--text-primary);
+      font-size: 11.5px; font-weight: 700; letter-spacing: 0.1em;
+      text-transform: uppercase; cursor: pointer;
+      transition: var(--transition); white-space: nowrap;
+    }
+    .pc-btn:hover { background: rgba(255, 255, 255, 0.12); }
+    .pc-btn:active { transform: scale(0.98); }
+    .pc-btn-accent { background: var(--accent); border-color: var(--accent); color: #06121d; }
+    .pc-btn-accent:hover { background: #7dd3fc; border-color: #7dd3fc; }
+    .pc-btn-danger { color: var(--danger); border-color: rgba(248, 113, 113, 0.35); background: rgba(248, 113, 113, 0.07); }
+
+    .driver-bar { display: flex; flex-direction: column; gap: 8px; width: 100%; }
+    .driver-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+    .driver-tag { font-size: 11px; color: var(--accent); font-weight: 600; letter-spacing: 0.04em; }
+
+    .slider-wrap { display: flex; align-items: center; gap: 12px; width: 100%; }
+    input[type="range"] { flex: 1; height: 4px; border-radius: 2px; background: #273041; accent-color: var(--accent); cursor: pointer; }
+    .slider-val { min-width: 48px; text-align: right; font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; }
+
+    .switch { position: relative; width: 42px; height: 22px; flex-shrink: 0; display: inline-block; }
+    .switch input { opacity: 0; width: 0; height: 0; }
+    .switch-slider {
+      position: absolute; inset: 0; background: #1f2735;
+      border: 1px solid var(--border-strong); border-radius: 2px;
+      cursor: pointer; transition: var(--transition);
+    }
+    .switch-slider::before {
+      content: ""; position: absolute; width: 14px; height: 14px;
+      left: 3px; top: 3px; background: #94a3b8; border-radius: 1px;
+      transition: var(--transition);
+    }
+    .switch input:checked + .switch-slider { background: var(--accent-soft); border-color: var(--accent); }
+    .switch input:checked + .switch-slider::before { transform: translateX(20px); background: var(--accent); }
+
+    .controls-toolbar {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 10px; margin-bottom: 10px;
+    }
+
+    .preview-stage {
+      position: relative; width: 100%; aspect-ratio: 16 / 9; max-height: 220px;
+      background:
+        linear-gradient(rgba(255, 255, 255, 0.025) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(255, 255, 255, 0.025) 1px, transparent 1px),
+        radial-gradient(ellipse at center, #141a24 0%, #080a0e 100%);
+      background-size: 28px 28px, 28px 28px, 100% 100%;
+      border: 1px solid var(--border-strong); border-radius: var(--radius);
+      overflow: hidden; margin-bottom: 14px; touch-action: none;
+    }
+    .preview-stage.edit-active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+    .stage-hint {
+      position: absolute; inset: 0; display: flex; flex-direction: column;
+      align-items: center; justify-content: center; pointer-events: none;
+      color: rgba(255, 255, 255, 0.16); font-size: 10.5px; font-weight: 700;
+      letter-spacing: 0.16em; text-transform: uppercase;
+    }
+
+    .vctrl {
+      position: absolute;
+      transform: translate(-50%, -50%) scale(var(--vctrl-scale, 1));
+      opacity: var(--vctrl-opacity, 0.85);
+      display: flex; align-items: center; justify-content: center;
+      color: #f8fafc; font-weight: 800; font-size: 10px;
+      background: rgba(16, 20, 28, 0.78);
+      border: 1.5px solid rgba(255, 255, 255, 0.28);
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
+      touch-action: none; user-select: none;
+    }
+    .preview-stage.edit-active .vctrl { border-style: dashed; border-color: rgba(56, 189, 248, 0.85); }
+    .v-trigger { width: 50px; height: 24px; border-radius: 5px; }
+    .v-trigger-z { width: 42px; height: 21px; border-radius: 4px; font-size: 9.5px; }
+    .v-cpad { width: 54px; height: 54px; border-radius: 50%; background: radial-gradient(circle at 35% 30%, #4b5563 0%, #1f2937 70%, #111827 100%); }
+    .v-cstick { width: 32px; height: 32px; border-radius: 50%; font-size: 8.5px; background: radial-gradient(circle at 35% 30%, #9ca3af 0%, #4b5563 70%); }
+    .v-dpad { width: 52px; height: 52px; border-radius: 10px; font-size: 9px; }
+    .v-abxy-group { width: 74px; height: 74px; border-radius: 50%; background: rgba(14, 18, 26, 0.45); border: 1px dashed rgba(255, 255, 255, 0.18); }
+    .v-abxy-group .dot {
+      position: absolute; width: 20px; height: 20px; border-radius: 50%;
+      display: flex; align-items: center; justify-content: center;
+      font-size: 9px; font-weight: 800; background: rgba(12, 16, 22, 0.92);
+      border: 1px solid rgba(255, 255, 255, 0.25);
+    }
+    .v-abxy-group .dot-x { top: 3px; left: 50%; transform: translateX(-50%); color: #60a5fa; }
+    .v-abxy-group .dot-b { bottom: 3px; left: 50%; transform: translateX(-50%); color: #facc15; }
+    .v-abxy-group .dot-y { left: 3px; top: 50%; transform: translateY(-50%); color: #4ade80; }
+    .v-abxy-group .dot-a { right: 3px; top: 50%; transform: translateY(-50%); color: #f87171; }
+    .v-sys { padding: 4px 10px; border-radius: 999px; font-size: 8.5px; letter-spacing: 0.08em; }
+
+    .hud-preview-box {
+      width: 100%; padding: 14px 18px;
+      background: linear-gradient(180deg, #10141c 0%, #080a0e 100%);
+      border: 1px solid var(--border-strong); border-radius: var(--radius);
+      margin-bottom: 14px; color: var(--text-secondary);
+      font-size: 11.5px; letter-spacing: 0.06em; text-transform: uppercase; text-align: center;
+    }
+
+    .pc-footer {
+      grid-area: footer;
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 0 24px;
+      background: rgba(10, 12, 16, 0.94);
+      border-top: 1px solid var(--border-hairline);
+    }
+    .footer-actions { display: flex; align-items: center; gap: 10px; }
+
+    .toast {
+      position: fixed; bottom: 72px; right: 24px;
+      padding: 10px 16px;
+      border-left: 3px solid var(--success);
+      border-top: 1px solid var(--border-strong);
+      border-right: 1px solid var(--border-strong);
+      border-bottom: 1px solid var(--border-strong);
+      background: #11151d; color: var(--text-primary);
+      font-size: 11.5px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase;
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.6);
+      opacity: 0; transform: translateY(10px); pointer-events: none;
+      transition: opacity 0.2s ease, transform 0.2s ease; z-index: 100;
+    }
+    .toast.show { opacity: 1; transform: translateY(0); }
+
+    @media (max-width: 720px) {
+      .pc-shell {
+        grid-template-columns: 1fr;
+        grid-template-rows: 48px 1fr 56px;
+        grid-template-areas: "sidebar" "content" "footer";
+      }
+      .pc-sidebar { padding: 0 8px; flex-direction: row; align-items: center; border-right: none; border-bottom: 1px solid var(--border-hairline); }
+      .sidebar-label { display: none; }
+      .nav-list { flex-direction: row; width: 100%; justify-content: space-around; }
+      .nav-tab { justify-content: center; padding: 12px 10px; font-size: 11.5px; }
+      .nav-tab.active::before { top: auto; left: 0; right: 0; bottom: 0; width: auto; height: 2px; }
+      .pc-content { padding: 16px 14px 20px; }
+      .option-row { grid-template-columns: 1fr; gap: 10px; }
+      .option-control { justify-content: flex-start; }
+    }
+  </style>
+</head>
+<body>
+  <div class="pc-shell">
+    <aside class="pc-sidebar" aria-label="Menu de Opções">
+      <div>
+        <div class="sidebar-label">Opções</div>
+        <nav class="nav-list">
+          <button class="nav-tab active" data-tab="video">
+            <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <rect x="2" y="4" width="20" height="14" rx="2" /><path d="M8 20h8M12 18v2" />
+            </svg>
+            Vídeo
+          </button>
+          <button class="nav-tab" data-tab="controls">
+            <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <rect x="2" y="6" width="20" height="12" rx="4" /><path d="M6 12h4M8 10v4M15 11h.01M18 13h.01" stroke-linecap="round" />
+            </svg>
+            Controles
+          </button>
+          <button class="nav-tab" data-tab="hud">
+            <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path d="M4 5h16v14H4z" /><path d="M8 9h4M8 13h8" stroke-linecap="round" />
+            </svg>
+            HUD
+          </button>
+        </nav>
+      </div>
+    </aside>
+
+    <main class="pc-content">
+      <!-- ABA VÍDEO -->
+      <section id="tab-video" class="tab-panel active">
+        <div class="section-heading">
+          <h2>Vídeo</h2>
+          <span>Renderização &amp; GPU</span>
+        </div>
+        <div class="option-list">
+          <div class="option-row">
+            <div class="option-meta">
+              <span class="option-name">Resolução Interna</span>
+              <span class="option-desc">Auto renderiza no tamanho da tela.</span>
+            </div>
+            <div class="option-control">
+              <select id="select-resolution" class="pc-select"></select>
+            </div>
+          </div>
+
+          <div class="option-row">
+            <div class="option-meta">
+              <span class="option-name">Filtro de Texturas</span>
+              <span class="option-desc">Upscale das texturas do jogo (Sharp / Smooth).</span>
+            </div>
+            <div class="option-control">
+              <select id="select-texture-filter" class="pc-select"></select>
+            </div>
+          </div>
+
+          <div class="option-row">
+            <div class="option-meta">
+              <span class="option-name">Anti-aliasing (MSAA)</span>
+              <span class="option-desc">Aplica ao reiniciar o jogo.</span>
+            </div>
+            <div class="option-control">
+              <select id="select-msaa" class="pc-select">
+                <option value="1">Desligado (1×)</option>
+                <option value="2">2× MSAA</option>
+                <option value="4">4× MSAA</option>
+                <option value="8">8× MSAA</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="option-row">
+            <div class="option-meta">
+              <span class="option-name">Filtragem Anisotrópica</span>
+              <span class="option-desc">Nitidez em superfícies inclinadas (reinício).</span>
+            </div>
+            <div class="option-control">
+              <select id="select-aniso" class="pc-select">
+                <option value="1">Padrão (1×)</option>
+                <option value="2">2×</option>
+                <option value="4">4×</option>
+                <option value="8">8×</option>
+                <option value="16">16×</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="option-row">
+            <div class="option-meta">
+              <span class="option-name">Atalhos GPU</span>
+              <span class="option-desc">Simplifica shaders para ganhar desempenho.</span>
+            </div>
+            <div class="option-control">
+              <select id="select-gpu-perf" class="pc-select">
+                <option value="0">Desligado</option>
+                <option value="1">Sem neblina/luz</option>
+                <option value="2">Sem texturas</option>
+                <option value="3">Sem blending</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="option-row">
+            <div class="option-meta">
+              <span class="option-name">Campo de Visão (FOV)</span>
+              <span class="option-desc">100% = padrão, maior = visão mais aberta.</span>
+            </div>
+            <div class="option-control">
+              <div class="slider-wrap">
+                <input id="slider-fov" type="range" min="70" max="200" step="10" value="100" />
+                <span id="val-fov" class="slider-val">100%</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="option-row">
+            <div class="option-meta">
+              <span class="option-name">Preencher Tela</span>
+              <span class="option-desc">Remove bordas laterais no modo de tela única.</span>
+            </div>
+            <div class="option-control">
+              <label class="switch">
+                <input id="toggle-fill-screen" type="checkbox" />
+                <span class="switch-slider"></span>
+              </label>
+            </div>
+          </div>
+
+          <div class="option-row">
+            <div class="option-meta">
+              <span class="option-name">Destravar 60 FPS (MM3D)</span>
+              <span class="option-desc">Experimental: pode acelerar animações e física em 2×.</span>
+            </div>
+            <div class="option-control">
+              <label class="switch">
+                <input id="toggle-unlock-fps" type="checkbox" />
+                <span class="switch-slider"></span>
+              </label>
+            </div>
+          </div>
+
+          <div class="option-row">
+            <div class="option-meta">
+              <span class="option-name">Driver de GPU</span>
+              <span class="option-desc">Selecione ou carregue um driver Turnip (.zip / .so).</span>
+              <span id="driver-current-label" class="driver-tag">Ativo: Driver Padrão do Sistema</span>
+            </div>
+            <div class="option-control">
+              <div class="driver-bar">
+                <select id="select-driver" class="pc-select"></select>
+                <div class="driver-actions">
+                  <button id="btn-load-driver" type="button" class="pc-btn pc-btn-accent">Carregar Driver</button>
+                  <button id="btn-reset-driver" type="button" class="pc-btn">Padrão</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ABA CONTROLES -->
+      <section id="tab-controls" class="tab-panel">
+        <div class="section-heading">
+          <h2>Controles</h2>
+          <span>Layout Virtual 3DS &amp; Câmera</span>
+        </div>
+
+        <div class="controls-toolbar">
+          <div style="display:flex; align-items:center; gap:10px;">
+            <button id="btn-toggle-edit-controls" type="button" class="pc-btn pc-btn-accent">Editar Posições</button>
+            <span id="edit-mode-hint" style="font-size:11px; color:var(--text-secondary); letter-spacing:0.06em; text-transform:uppercase;">Travado</span>
+          </div>
+          <button id="btn-reset-controls" type="button" class="pc-btn pc-btn-danger">Resetar Layout</button>
+        </div>
+
+        <div id="controls-stage" class="preview-stage">
+          <div class="stage-hint">
+            <span>Pré-visualização 16:9</span>
+            <span id="stage-sub-hint" style="font-size:9.5px; margin-top:4px;">Use Editar Controles no menu em jogo para ajuste fino</span>
+          </div>
+        </div>
+
+        <div class="option-list">
+          <div class="option-row">
+            <div class="option-meta">
+              <span class="option-name">Escala Global</span>
+              <span class="option-desc">Tamanho proporcional dos controles virtuais.</span>
+            </div>
+            <div class="option-control">
+              <div class="slider-wrap">
+                <input id="slider-ctrl-scale" type="range" min="50" max="180" step="5" value="100" />
+                <span id="val-ctrl-scale" class="slider-val">100%</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="option-row">
+            <div class="option-meta">
+              <span class="option-name">Opacidade</span>
+              <span class="option-desc">Transparência dos controles sobre o jogo.</span>
+            </div>
+            <div class="option-control">
+              <div class="slider-wrap">
+                <input id="slider-ctrl-opacity" type="range" min="15" max="100" step="5" value="85" />
+                <span id="val-ctrl-opacity" class="slider-val">85%</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="option-row">
+            <div class="option-meta">
+              <span class="option-name">Câmera Livre</span>
+              <span class="option-desc">Analógico direito gira a câmera ao redor do Link.</span>
+            </div>
+            <div class="option-control">
+              <label class="switch">
+                <input id="toggle-free-cam" type="checkbox" />
+                <span class="switch-slider"></span>
+              </label>
+            </div>
+          </div>
+
+          <div class="option-row">
+            <div class="option-meta">
+              <span class="option-name">Inverter Eixo Y da Câmera</span>
+              <span class="option-desc">Inverte olhar para cima/baixo no analógico direito.</span>
+            </div>
+            <div class="option-control">
+              <label class="switch">
+                <input id="toggle-invert-y" type="checkbox" />
+                <span class="switch-slider"></span>
+              </label>
+            </div>
+          </div>
+
+          <div class="option-row">
+            <div class="option-meta">
+              <span class="option-name">Velocidade de Mira</span>
+              <span class="option-desc">Sensibilidade do retículo e da câmera.</span>
+            </div>
+            <div class="option-control">
+              <div class="slider-wrap">
+                <input id="slider-aim-speed" type="range" min="25" max="300" step="25" value="100" />
+                <span id="val-aim-speed" class="slider-val">100%</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ABA HUD -->
+      <section id="tab-hud" class="tab-panel">
+        <div class="section-heading">
+          <h2>HUD</h2>
+          <span>Interface em Tela &amp; Áudio</span>
+        </div>
+
+        <div class="hud-preview-box">
+          Configurações salvas diretamente em <code>settings.ini</code> do MM3D Recomp
+        </div>
+
+        <div id="hud-dynamic-options" class="option-list"></div>
+      </section>
+    </main>
+
+    <footer class="pc-footer">
+      <button id="btn-close" type="button" class="pc-btn">Voltar</button>
+      <div class="footer-actions">
+        <button id="btn-restore-defaults" type="button" class="pc-btn">Restaurar</button>
+        <button id="btn-save-global" type="button" class="pc-btn pc-btn-accent">Aplicar / Salvar</button>
+      </div>
+    </footer>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite">
+    <span id="toast-message">Configurações salvas</span>
+  </div>
+
+  <script>
+    const AVAILABLE_RESOLUTIONS = [
+      { value: "0", label: "Auto (Tela)" },
+      { value: "1", label: "1× (240p Nativo)" },
+      { value: "2", label: "2× (480p)" },
+      { value: "3", label: "3× (720p)" },
+      { value: "4", label: "4× (960p)" }
+    ];
+
+    const AVAILABLE_TEXTURE_FILTERS = [
+      { value: "0", label: "Desligado (Off)" },
+      { value: "1", label: "Nítido (Sharp)" },
+      { value: "2", label: "Suave (Smooth)" }
+    ];
+
+    const INSTALLED_DRIVERS = [];
+
+    const HUD_EDITABLE_ITEMS = [
+      {
+        id: "hud", label: "Extra HUD", desc: "Exibe corações, magia, rúpias e D-Pad na tela superior.",
+        type: "select", default: "1",
+        options: [
+          { value: "0", label: "Desligado" },
+          { value: "1", label: "Quando a tela inferior estiver oculta" },
+          { value: "2", label: "Sempre" }
+        ]
+      },
+      { id: "hud_scale", label: "Tamanho do HUD", desc: "Escala dos corações, magia, rúpias e D-Pad.", type: "slider", min: 50, max: 180, unit: "%", default: 100 },
+      { id: "hud_opacity", label: "Opacidade do HUD", desc: "Transparência do HUD na tela superior.", type: "slider", min: 15, max: 100, unit: "%", default: 100 },
+      { id: "show_fps", label: "Contador de FPS", desc: "Mostra taxa de quadros no canto superior esquerdo.", type: "toggle", default: true },
+      {
+        id: "pip", label: "Tela Secundária no Canto (PiP)", desc: "Exibição da tela inferior em layouts de tela única.",
+        type: "select", default: "0",
+        options: [
+          { value: "0", label: "Desligado" },
+          { value: "1", label: "Quando mudar" },
+          { value: "2", label: "Sempre" }
+        ]
+      },
+      { id: "pip_size", label: "Tamanho da Tela PiP", desc: "Percentual da altura da tela.", type: "slider", min: 15, max: 80, unit: "%", default: 38 },
+      { id: "speed", label: "Velocidade do Jogo", desc: "100% = ritmo original do 3DS.", type: "slider", min: 50, max: 200, unit: "%", default: 100 },
+      { id: "volume", label: "Volume Geral", desc: "Volume do áudio do jogo.", type: "slider", min: 0, max: 100, unit: "%", default: 100 },
+      { id: "auto_backup", label: "Backup Automático", desc: "Faz cópia do save ao iniciar (mantém os 5 últimos).", type: "toggle", default: true }
+    ];
+
+    const DEFAULT_STATE = {
+      video: {
+        scale: "2", tex_filter: "0", msaa: "1", aniso: "1", gpu_perf: "0",
+        fov: 100, fill_screen: true, unlock_fps: false,
+        driver: "system", customDriverName: ""
+      },
+      controls: {
+        touch_scale: 100, touch_opacity: 85, free_camera: true, camera_invert_y: false, aim_speed: 100,
+        positions: {
+          zl: [12, 16], l: [12, 32], zr: [88, 16], r: [88, 32],
+          cpad: [14, 74], dpad: [27, 46], cstick: [72, 46], abxy: [84, 74],
+          swap: [44, 88], menu: [56, 88]
+        }
+      },
+      hud: {
+        hud: "1", hud_scale: 100, hud_opacity: 100, show_fps: true,
+        pip: "0", pip_size: 38, speed: 100, volume: 100, auto_backup: true
+      }
+    };
+
+    let appState = structuredClone(DEFAULT_STATE);
+    let editControlsMode = false;
+
+    function showToast(msg) {
+      const t = document.getElementById("toast");
+      document.getElementById("toast-message").textContent = msg;
+      t.classList.add("show");
+      clearTimeout(window._toastTimer);
+      window._toastTimer = setTimeout(() => t.classList.remove("show"), 2000);
+    }
+
+    function initTabs() {
+      document.querySelectorAll(".nav-tab").forEach(btn => {
+        btn.addEventListener("click", () => {
+          document.querySelectorAll(".nav-tab").forEach(b => b.classList.remove("active"));
+          document.querySelectorAll(".tab-panel").forEach(p => p.classList.remove("active"));
+          btn.classList.add("active");
+          document.getElementById(`tab-${btn.dataset.tab}`)?.classList.add("active");
+        });
+      });
+    }
+
+    function renderVideoOptions() {
+      const fill = (id, list, val) => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        el.innerHTML = list.map(i => `<option value="${i.value}">${i.label}</option>`).join("");
+        el.value = String(val);
+      };
+      fill("select-resolution", AVAILABLE_RESOLUTIONS, appState.video.scale);
+      fill("select-texture-filter", AVAILABLE_TEXTURE_FILTERS, appState.video.tex_filter);
+      document.getElementById("select-msaa").value = String(appState.video.msaa);
+      document.getElementById("select-aniso").value = String(appState.video.aniso);
+      document.getElementById("select-gpu-perf").value = String(appState.video.gpu_perf);
+      document.getElementById("slider-fov").value = appState.video.fov;
+      document.getElementById("val-fov").textContent = `${appState.video.fov}%`;
+      document.getElementById("toggle-fill-screen").checked = !!appState.video.fill_screen;
+      document.getElementById("toggle-unlock-fps").checked = !!appState.video.unlock_fps;
+
+      const selDriver = document.getElementById("select-driver");
+      selDriver.innerHTML = `<option value="system">Driver Padrão do Sistema</option>` +
+        INSTALLED_DRIVERS.map(d => `<option value="${d.value}">${d.label}</option>`).join("");
+      if (appState.video.driver && appState.video.driver !== "system" &&
+          !INSTALLED_DRIVERS.some(d => d.value === appState.video.driver)) {
+        const lbl = appState.video.customDriverName || appState.video.driver;
+        selDriver.innerHTML += `<option value="${appState.video.driver}">Custom: ${lbl}</option>`;
+      }
+      selDriver.value = appState.video.driver || "system";
+      updateDriverLabel();
+    }
+
+    function updateDriverLabel() {
+      const lbl = document.getElementById("driver-current-label");
+      if (appState.video.driver === "system" || !appState.video.driver) {
+        lbl.textContent = "Ativo: Driver Padrão do Sistema";
+      } else {
+        const f = INSTALLED_DRIVERS.find(d => d.value === appState.video.driver);
+        lbl.textContent = `Ativo: ${f ? f.label : (appState.video.customDriverName || appState.video.driver)}`;
+      }
+    }
+
+    function initVideoEvents() {
+      document.getElementById("select-resolution").addEventListener("change", e => appState.video.scale = e.target.value);
+      document.getElementById("select-texture-filter").addEventListener("change", e => appState.video.tex_filter = e.target.value);
+      document.getElementById("select-msaa").addEventListener("change", e => appState.video.msaa = e.target.value);
+      document.getElementById("select-aniso").addEventListener("change", e => appState.video.aniso = e.target.value);
+      document.getElementById("select-gpu-perf").addEventListener("change", e => appState.video.gpu_perf = e.target.value);
+      document.getElementById("slider-fov").addEventListener("input", e => {
+        appState.video.fov = Number(e.target.value);
+        document.getElementById("val-fov").textContent = `${e.target.value}%`;
+      });
+      document.getElementById("toggle-fill-screen").addEventListener("change", e => appState.video.fill_screen = e.target.checked);
+      document.getElementById("toggle-unlock-fps").addEventListener("change", e => appState.video.unlock_fps = e.target.checked);
+      document.getElementById("select-driver").addEventListener("change", e => {
+        appState.video.driver = e.target.value;
+        updateDriverLabel();
+      });
+      document.getElementById("btn-load-driver").addEventListener("click", () => {
+        if (window.AndroidBridge?.pickDriver) window.AndroidBridge.pickDriver();
+        else showToast("Seletor de driver disponível no app");
+      });
+      document.getElementById("btn-reset-driver").addEventListener("click", () => {
+        appState.video.driver = "system";
+        appState.video.customDriverName = "";
+        if (window.AndroidBridge?.resetDriver) window.AndroidBridge.resetDriver();
+        renderVideoOptions();
+        showToast("Driver padrão restaurado");
+      });
+    }
+
+    function renderControlsStage() {
+      const stage = document.getElementById("controls-stage");
+      stage.querySelectorAll(".vctrl").forEach(el => el.remove());
+      stage.style.setProperty("--vctrl-scale", (appState.controls.touch_scale / 100).toFixed(2));
+      stage.style.setProperty("--vctrl-opacity", (appState.controls.touch_opacity / 100).toFixed(2));
+      document.getElementById("slider-ctrl-scale").value = appState.controls.touch_scale;
+      document.getElementById("val-ctrl-scale").textContent = `${appState.controls.touch_scale}%`;
+      document.getElementById("slider-ctrl-opacity").value = appState.controls.touch_opacity;
+      document.getElementById("val-ctrl-opacity").textContent = `${appState.controls.touch_opacity}%`;
+      document.getElementById("toggle-free-cam").checked = !!appState.controls.free_camera;
+      document.getElementById("toggle-invert-y").checked = !!appState.controls.camera_invert_y;
+      document.getElementById("slider-aim-speed").value = appState.controls.aim_speed;
+      document.getElementById("val-aim-speed").textContent = `${appState.controls.aim_speed}%`;
+
+      const defs = [
+        { id: "zl", cls: "v-trigger-z", html: "ZL" },
+        { id: "l", cls: "v-trigger", html: "L" },
+        { id: "zr", cls: "v-trigger-z", html: "ZR" },
+        { id: "r", cls: "v-trigger", html: "R" },
+        { id: "cpad", cls: "v-cpad", html: "" },
+        { id: "dpad", cls: "v-dpad", html: "+" },
+        { id: "cstick", cls: "v-cstick", html: "C" },
+        { id: "abxy", cls: "v-abxy-group", html: `<span class="dot dot-x">X</span><span class="dot dot-y">Y</span><span class="dot dot-a">A</span><span class="dot dot-b">B</span>` },
+        { id: "swap", cls: "v-sys", html: "SWAP" },
+        { id: "menu", cls: "v-sys", html: "MENU" }
+      ];
+      const pos = appState.controls.positions || DEFAULT_STATE.controls.positions;
+      defs.forEach(d => {
+        const el = document.createElement("div");
+        el.className = `vctrl ${d.cls}`;
+        el.innerHTML = d.html;
+        const [px, py] = pos[d.id] || [50, 50];
+        el.style.left = `${px}%`;
+        el.style.top = `${py}%`;
+        stage.appendChild(el);
+      });
+    }
+
+    function initControlsEvents() {
+      const btnEdit = document.getElementById("btn-toggle-edit-controls");
+      const stage = document.getElementById("controls-stage");
+      const hint = document.getElementById("edit-mode-hint");
+      btnEdit.addEventListener("click", () => {
+        editControlsMode = !editControlsMode;
+        stage.classList.toggle("edit-active", editControlsMode);
+        btnEdit.textContent = editControlsMode ? "Concluir" : "Editar Posições";
+        hint.textContent = editControlsMode ? "Editando" : "Travado";
+      });
+      document.getElementById("btn-reset-controls").addEventListener("click", () => {
+        appState.controls = structuredClone(DEFAULT_STATE.controls);
+        renderControlsStage();
+        showToast("Layout de controles restaurado");
+      });
+      document.getElementById("slider-ctrl-scale").addEventListener("input", e => {
+        appState.controls.touch_scale = Number(e.target.value);
+        document.getElementById("val-ctrl-scale").textContent = `${e.target.value}%`;
+        stage.style.setProperty("--vctrl-scale", (appState.controls.touch_scale / 100).toFixed(2));
+      });
+      document.getElementById("slider-ctrl-opacity").addEventListener("input", e => {
+        appState.controls.touch_opacity = Number(e.target.value);
+        document.getElementById("val-ctrl-opacity").textContent = `${e.target.value}%`;
+        stage.style.setProperty("--vctrl-opacity", (appState.controls.touch_opacity / 100).toFixed(2));
+      });
+      document.getElementById("toggle-free-cam").addEventListener("change", e => appState.controls.free_camera = e.target.checked);
+      document.getElementById("toggle-invert-y").addEventListener("change", e => appState.controls.camera_invert_y = e.target.checked);
+      document.getElementById("slider-aim-speed").addEventListener("input", e => {
+        appState.controls.aim_speed = Number(e.target.value);
+        document.getElementById("val-aim-speed").textContent = `${e.target.value}%`;
+      });
+    }
+
+    function renderHudSchema() {
+      const container = document.getElementById("hud-dynamic-options");
+      container.innerHTML = "";
+      HUD_EDITABLE_ITEMS.forEach(item => {
+        if (appState.hud[item.id] === undefined && item.default !== undefined) appState.hud[item.id] = item.default;
+        const val = appState.hud[item.id];
+        const row = document.createElement("div");
+        row.className = "option-row";
+        row.innerHTML = `
+          <div class="option-meta">
+            <span class="option-name">${item.label}</span>
+            ${item.desc ? `<span class="option-desc">${item.desc}</span>` : ""}
+          </div>
+          <div class="option-control"></div>
+        `;
+        const ctrl = row.querySelector(".option-control");
+        if (item.type === "toggle") {
+          ctrl.innerHTML = `<label class="switch"><input type="checkbox" ${val ? "checked" : ""} /><span class="switch-slider"></span></label>`;
+          ctrl.querySelector("input").addEventListener("change", e => appState.hud[item.id] = e.target.checked);
+        } else if (item.type === "slider") {
+          const u = item.unit || "";
+          ctrl.innerHTML = `<div class="slider-wrap"><input type="range" min="${item.min ?? 0}" max="${item.max ?? 100}" value="${val}" /><span class="slider-val">${val}${u}</span></div>`;
+          const range = ctrl.querySelector("input"), lbl = ctrl.querySelector(".slider-val");
+          range.addEventListener("input", e => { appState.hud[item.id] = Number(e.target.value); lbl.textContent = `${e.target.value}${u}`; });
+        } else if (item.type === "select") {
+          ctrl.innerHTML = `<select class="pc-select">${item.options.map(o => `<option value="${o.value}" ${String(o.value) === String(val) ? "selected" : ""}>${o.label}</option>`).join("")}</select>`;
+          ctrl.querySelector("select").addEventListener("change", e => appState.hud[item.id] = e.target.value);
+        }
+        container.appendChild(row);
+      });
+    }
+
+    function applyInitialPayload(raw) {
+      if (!raw) return;
+      try {
+        const d = typeof raw === "string" ? JSON.parse(raw) : raw;
+        if (Array.isArray(d.drivers)) {
+          INSTALLED_DRIVERS.splice(0, INSTALLED_DRIVERS.length, ...d.drivers);
+        }
+        if (d.video) Object.assign(appState.video, d.video);
+        if (d.controls) Object.assign(appState.controls, d.controls);
+        if (d.hud) Object.assign(appState.hud, d.hud);
+      } catch (e) { console.warn(e); }
+    }
+
+    window.onDriverUpdated = function (driverId, driverLabel) {
+      appState.video.driver = driverId || "system";
+      appState.video.customDriverName = driverLabel || "";
+      renderVideoOptions();
+      showToast(driverLabel ? `Driver: ${driverLabel}` : "Driver do sistema");
+    };
+
+    function init() {
+      if (window.AndroidBridge?.getInitialState) {
+        applyInitialPayload(window.AndroidBridge.getInitialState());
+      }
+      initTabs();
+      renderVideoOptions();
+      initVideoEvents();
+      renderControlsStage();
+      initControlsEvents();
+      renderHudSchema();
+
+      document.getElementById("btn-close").addEventListener("click", () => {
+        if (window.AndroidBridge?.close) window.AndroidBridge.close();
+      });
+      document.getElementById("btn-restore-defaults").addEventListener("click", () => {
+        appState = structuredClone(DEFAULT_STATE);
+        renderVideoOptions();
+        renderControlsStage();
+        renderHudSchema();
+        showToast("Valores padrão restaurados");
+      });
+      document.getElementById("btn-save-global").addEventListener("click", () => {
+        const json = JSON.stringify(appState);
+        if (window.AndroidBridge?.saveSettings) {
+          window.AndroidBridge.saveSettings(json);
+        }
+        showToast("Configurações salvas");
+      });
+    }
+
+    init();
+  </script>
+</body>
+</html>

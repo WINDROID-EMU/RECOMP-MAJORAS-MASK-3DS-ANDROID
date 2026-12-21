@@ -381,45 +381,6 @@ std::vector<Row> rows(Page p) {
                 r.push_back({"Extra HUD", hud_names[s.hud],
                              "What the bottom screen shows during play, over the top screen.",
                              [&s](int d) { cycle(s.hud, {0, 1, 2}, d); }});
-            if (touch::enabled()) {
-                r.push_back({"Controls size", std::to_string(s.touch_scale) + "%",
-                             "Size of virtual touch buttons and sticks.",
-                             [&s](int d) {
-                                 s.touch_scale = std::clamp(s.touch_scale + d * 10, 50, 180);
-                                 touch::invalidate_layout();
-                             }});
-                r.push_back({"Controls opacity", std::to_string(s.touch_opacity) + "%",
-                             "Transparency of virtual touch controls.",
-                             [&s](int d) { s.touch_opacity = std::clamp(s.touch_opacity + d * 5, 15, 100); }});
-                r.push_back({"Edit controls layout", "", "Drag virtual controls anywhere on screen.", nullptr, [] {
-                                 settings_save();
-                                 hud::set_editing(false);
-                                 touch::set_editing(true);
-                                 toggle();
-                             }});
-                r.push_back({"Reset controls layout", "", "Restore default positions, size, and opacity.", nullptr, [] {
-                                 touch::reset_layout();
-                                 say("Controls layout reset");
-                             }});
-            }
-            if (g_game.program_id == 0x0004000000125600ull) {
-                r.push_back({"HUD size", std::to_string(s.hud_scale) + "%",
-                             "Size of hearts, magic, rupees, and D-Pad HUD.",
-                             [&s](int d) { s.hud_scale = std::clamp(s.hud_scale + d * 10, 50, 180); }});
-                r.push_back({"HUD opacity", std::to_string(s.hud_opacity) + "%",
-                             "Transparency of the top-screen HUD.",
-                             [&s](int d) { s.hud_opacity = std::clamp(s.hud_opacity + d * 5, 15, 100); }});
-                r.push_back({"Edit HUD layout", "", "Drag hearts, magic, rupees, and D-Pad HUD.", nullptr, [] {
-                                 settings_save();
-                                 touch::set_editing(false);
-                                 hud::set_editing(true);
-                                 toggle();
-                             }});
-                r.push_back({"Reset HUD layout", "", "Restore default HUD positions, size, and opacity.", nullptr, [] {
-                                 hud::reset_layout();
-                                 say("HUD layout reset");
-                             }});
-            }
         }
 #if !TARGET_OS_IOS && !defined(__ANDROID__)
         r.push_back({"Fullscreen", onoff(s.fullscreen), "", [&s](int) {
@@ -481,8 +442,23 @@ const char *title(Page p) {
 
 // ---- layout (window pixels), shared by draw() and hit-testing; inside the safe area (clear of a phone's
 // camera cutout and home indicator)
+struct SidebarTab {
+    Page page;
+    const char *label;
+};
+static const SidebarTab kSidebarTabs[5] = {
+    {MAIN, "GAME"},
+    {GRAPHICS, "VIDEO"},
+    {SPEED, "SPEED"},
+    {SAVES, "SAVES"},
+    {CLOCK, "CLOCK"},
+};
+
 struct Layout {
     float k, x, y, w, row_h, top, bottom;  // the rows go from y to bottom
+    float sb_x, sb_y, sb_w, sb_h, tab_h;   // left sidebar tabs
+    float foot_y, foot_h;                  // bottom footer bar
+    float btn_x, btn_y, btn_w, btn_h;      // footer Close/Resume button
 };
 Layout layout() {
     int ow = 0, oh = 0;
@@ -491,21 +467,27 @@ Layout layout() {
     SDL_Rect sa;
     if (!SDL_GetWindowSafeArea(win, &sa) || sa.w <= 0) sa = {0, 0, (int)(ow / d), (int)(oh / d)};
     const float sx = sa.x * d, sy = sa.y * d, sw = sa.w * d, sh = sa.h * d;
-    Layout l;
-    l.k = std::clamp(std::min(sw / 640.0f, sh / 560.0f), 0.5f, 4.0f);
-    if (touch::enabled()) l.k = std::max(l.k * 1.2f, d);  // (rows at least 44 points high: a fingertip)
-    l.w = std::min(sw - 24 * l.k, 560 * l.k);
-    l.x = sx + (sw - l.w) / 2;
+    Layout l{};
+    l.k = std::clamp(std::min(sw / 640.0f, sh / 520.0f), 0.5f, 4.0f);
+    if (touch::enabled()) l.k = std::max(l.k * 1.15f, d);
+    l.foot_h = (touch::enabled() ? 48 : 54) * l.k;
+    l.foot_y = sy + sh - l.foot_h;
+    l.sb_x = sx;
+    l.sb_y = sy;
+    l.sb_w = std::clamp(sw * 0.23f, 130 * l.k, 210 * l.k);
+    l.sb_h = sh - l.foot_h;
+    l.tab_h = (touch::enabled() ? 44 : 42) * l.k;
+    const float pad_x = 24 * l.k;
+    l.x = l.sb_x + l.sb_w + pad_x;
+    l.w = std::max(180 * l.k, (sx + sw) - l.x - pad_x);
     l.row_h = (touch::enabled() ? 44 : 40) * l.k;
-    if (touch::enabled()) {  // (a phone held sideways is short: little room around the rows)
-        l.top = sy + 12 * l.k;
-        l.y = l.top + 52 * l.k;
-        l.bottom = sy + sh - 30 * l.k;
-    } else {
-        l.top = sy + std::max(16 * l.k, sh * 0.08f);
-        l.y = l.top + 64 * l.k;
-        l.bottom = sy + sh - 70 * l.k;
-    }
+    l.top = sy + 18 * l.k;
+    l.y = l.top + 48 * l.k;
+    l.bottom = l.foot_y - 10 * l.k;
+    l.btn_w = 112 * l.k;
+    l.btn_h = 32 * l.k;
+    l.btn_x = sx + sw - l.btn_w - 20 * l.k;
+    l.btn_y = l.foot_y + (l.foot_h - l.btn_h) / 2;
     return l;
 }
 
@@ -815,12 +797,32 @@ int row_at(float x, float y) {
     return -1;
 }
 
-// a click or tap: the title line goes back (on touch screens, which have no Esc), a row is chosen or its value
-// changed; the left half of a value ("‹") steps it back, as the right mouse button does
+// a click or tap: sidebar tabs switch categories, footer button closes/backs, rows activate or adjust values
 void click(float x, float y, bool right_button) {
     const Layout l = layout();
+    // Footer Resume / Back button
+    if (y >= l.foot_y) {
+        if (x >= l.btn_x && x <= l.btn_x + l.btn_w && y >= l.btn_y && y <= l.btn_y + l.btn_h) {
+            if (stack.size() > 1) pop();
+            else toggle();
+        }
+        return;
+    }
+    // Left sidebar tabs
+    if (x >= l.sb_x && x < l.sb_x + l.sb_w && y >= l.sb_y && y < l.foot_y) {
+        const float tabs_top = l.sb_y + 42 * l.k;
+        const int idx = (int)((y - tabs_top) / l.tab_h);
+        if (idx >= 0 && idx < 5 && y >= tabs_top) {
+            const Page target = kSidebarTabs[idx].page;
+            if (stack.back().page != target) {
+                stack.assign(1, {target, 0});
+                fix_sel();
+            }
+        }
+        return;
+    }
     if (y < l.y - 8 * l.k) {
-        if (touch::enabled()) pop();
+        if (touch::enabled() && stack.size() > 1) pop();
         return;
     }
     const int i = row_at(x, y);
@@ -1047,19 +1049,48 @@ void draw() {
     if (open_) {
         int ow, oh;
         SDL_GetCurrentRenderOutputSize(ren, &ow, &oh);
-        fill(0, 0, ow, oh, {10, 12, 18, 228});
+        // PC-style dark layered shell matching settings.html tokens
+        const SDL_Color bg_shell{11, 13, 17, 240};
+        const SDL_Color bg_sidebar{12, 15, 20, 248};
+        const SDL_Color bg_footer{10, 12, 16, 248};
+        const SDL_Color hairline{255, 255, 255, 22};
+        const SDL_Color strong_line{255, 255, 255, 46};
+        const SDL_Color cyan{56, 189, 248, 255};
+        const SDL_Color cyan_soft{56, 189, 248, 36};
+        const SDL_Color dark_ink{6, 18, 29, 255};
+        const SDL_Color muted{100, 116, 139, 255};
+
+        fill(0, 0, ow, oh, bg_shell);
+        // Left sidebar
+        fill(0, 0, l.sb_x + l.sb_w, l.foot_y, bg_sidebar);
+        fill(l.sb_x + l.sb_w, 0, 1.0f, l.foot_y, hairline);
+
+        const Text &sb_lbl = text("OPTIONS", 11 * l.k, muted, true);
+        put(sb_lbl, l.sb_x + 18 * l.k, l.sb_y + 18 * l.k);
+
         const Page p = stack.back().page;
-        auto r = rows(p);
-        const Text &tt = text(title(p), 28 * l.k, white, true);
-        put(tt, l.x, l.top);
-        if (touch::enabled()) {  // (the whole title line is the button)
-            const Text &t = text(stack.size() > 1 ? "‹ Back" : "Close", 19 * l.k, accent, true);
-            put(t, l.x + l.w - t.w, l.top + (tt.h - t.h) / 2);
-        } else if (stack.size() > 1) {
-            const Text &t = text(g_game.name, 14 * l.k, grey);
-            put(t, l.x + l.w - t.w, l.top + 12 * l.k);
+        const Page active_tab = (p == BACKUP) ? SAVES : p;
+        const float tabs_top = l.sb_y + 42 * l.k;
+        for (int i = 0; i < 5; i++) {
+            const float ty = tabs_top + i * l.tab_h;
+            const bool cur = (active_tab == kSidebarTabs[i].page);
+            if (cur) {
+                fill(l.sb_x, ty, l.sb_w, l.tab_h, cyan_soft);
+                fill(l.sb_x, ty, 3 * l.k, l.tab_h, cyan);
+            }
+            const Text &t_lbl = text(kSidebarTabs[i].label, 14 * l.k, cur ? white : grey, true);
+            put(t_lbl, l.sb_x + 20 * l.k, ty + (l.tab_h - t_lbl.h) / 2);
         }
-        // the rows, scrolled when the page is longer than the room it has
+
+        // Right content heading
+        auto r = rows(p);
+        const Text &tt = text(title(p), 22 * l.k, white, true);
+        put(tt, l.x, l.top);
+        const Text &sub = text(g_game.name, 11 * l.k, muted, true);
+        put(sub, l.x + l.w - sub.w, l.top + tt.h - sub.h - 2 * l.k);
+        fill(l.x, l.top + tt.h + 10 * l.k, l.w, 1.0f, strong_line);
+
+        // Option rows (scrollable)
         Level &lv = stack.back();
         std::vector<RowBox> boxes;
         std::vector<float> tops;
@@ -1071,14 +1102,14 @@ void draw() {
         }
         const float view = l.bottom - l.y;
         max_scroll = std::max(0.0f, total - view);
-        if (lv.follow && lv.sel < (int)r.size()) {  // the selection in view, with a little of the rows around it
+        if (lv.follow && lv.sel < (int)r.size()) {
             const float a = tops[lv.sel] - l.row_h / 2, b = tops[lv.sel] + boxes[lv.sel].h + l.row_h / 2;
             if (a < lv.scroll) lv.scroll = a;
             if (b > lv.scroll + view) lv.scroll = b - view;
         }
         lv.scroll = std::clamp(lv.scroll, 0.0f, max_scroll);
         row_hits.assign(r.size(), {});
-        const SDL_Rect clip{0, (int)(l.y - 4 * l.k), ow, (int)(view + 4 * l.k)};
+        const SDL_Rect clip{(int)(l.x - 10 * l.k), (int)(l.y - 2 * l.k), (int)(l.w + 26 * l.k), (int)(view + 4 * l.k)};
         SDL_SetRenderClipRect(ren, &clip);
         for (int i = 0; i < (int)r.size(); i++) {
             const Row &row = r[i];
@@ -1087,47 +1118,59 @@ void draw() {
             row_hits[i] = {y, b.h, l.x + l.w, l.x + l.w};
             if (y + b.h < l.y - 4 * l.k || y > l.bottom) continue;
             const bool sel = i == lv.sel && selectable(row);
-            if (sel) fill(l.x - 10 * l.k, y, l.w + 20 * l.k, b.h - 4 * l.k, {255, 255, 255, 34});
-            if (sel) fill(l.x - 10 * l.k, y, 4 * l.k, b.h - 4 * l.k, accent);
+            const float rh = b.h - 2 * l.k;
+            fill(l.x, y, l.w, rh, sel ? SDL_Color{255, 255, 255, 18} : SDL_Color{255, 255, 255, 7});
+            fill(l.x, y + rh, l.w, 1.0f, hairline);
+            if (sel) fill(l.x, y, 3 * l.k, rh, cyan);
             const float lh = b.label_px * 1.3f;
             const float content = b.label.size() * lh + (b.value_below ? 17 * l.k * 1.35f : 0) + b.note.size() * 13 * l.k * 1.3f;
-            float cy = y + (b.h - 4 * l.k - content) / 2;
+            float cy = y + (rh - content) / 2;
             for (const auto &line : b.label) {
-                const Text &lt = text(line, b.label_px, row.header ? grey : white, row.header);
-                put(lt, l.x, cy + (lh - lt.h) / 2);
+                const Text &lt = text(line, b.label_px, row.header ? muted : white, row.header);
+                put(lt, l.x + 12 * l.k, cy + (lh - lt.h) / 2);
                 if (!b.value.empty() && !b.value_below && &line == &b.label.front()) {
-                    const Text &vt = text(b.value, 17 * l.k, row.change ? accent : grey, false);
-                    put(vt, l.x + l.w - vt.w, cy + (lh - vt.h) / 2);
-                    row_hits[i].vx0 = l.x + l.w - vt.w;
+                    const Text &vt = text(b.value, 16 * l.k, row.change ? cyan : grey, false);
+                    put(vt, l.x + l.w - vt.w - 12 * l.k, cy + (lh - vt.h) / 2);
+                    row_hits[i].vx0 = l.x + l.w - vt.w - 12 * l.k;
                 }
                 cy += lh;
             }
             if (!b.value.empty() && b.value_below) {
-                const Text &vt = text(b.value, 17 * l.k, row.change ? accent : grey, false);
-                put(vt, l.x + l.w - vt.w, cy);
-                row_hits[i].vx0 = l.x + l.w - vt.w;
+                const Text &vt = text(b.value, 16 * l.k, row.change ? cyan : grey, false);
+                put(vt, l.x + l.w - vt.w - 12 * l.k, cy);
+                row_hits[i].vx0 = l.x + l.w - vt.w - 12 * l.k;
                 cy += 17 * l.k * 1.35f;
             }
             for (const auto &line : b.note) {
-                put(text(line, 13 * l.k, grey), l.x, cy);
+                put(text(line, 12 * l.k, grey), l.x + 12 * l.k, cy);
                 cy += 13 * l.k * 1.3f;
             }
         }
         SDL_SetRenderClipRect(ren, nullptr);
-        if (max_scroll > 0) {  // where the page is scrolled to, at the right edge
+        if (max_scroll > 0) {
             const float bh = std::max(view * view / total, 24 * l.k), by = l.y + (view - bh) * lv.scroll / max_scroll;
-            fill(std::min(l.x + l.w + 16 * l.k, ow - 6 * l.k), by, 3 * l.k, bh, {255, 255, 255, 70});
+            fill(l.x + l.w + 8 * l.k, by, 3 * l.k, bh, {56, 189, 248, 120});
         }
-        const char *hint = touch::enabled() ? "Drag to scroll   ·   tap ‹ or › to change a value"
+
+        // Fixed footer bar matching settings.html
+        fill(0, l.foot_y, ow, oh - l.foot_y, bg_footer);
+        fill(0, l.foot_y, ow, 1.0f, hairline);
+        const char *hint = touch::enabled() ? "Drag to scroll   ·   tap ‹ or › to change"
                                             : "↑↓ choose   ←→ change   Return select   Esc back";
-        const Text &ht = text(hint, 13 * l.k, grey);
-        const float hint_y = touch::enabled() ? l.bottom + (30 * l.k - ht.h) / 2 : l.bottom + 70 * l.k - 34 * l.k;
-        put(ht, (ow - ht.w) / 2, hint_y);
+        const Text &ht = text(hint, 11.5f * l.k, muted);
+        put(ht, l.sb_x + 20 * l.k, l.foot_y + (l.foot_h - ht.h) / 2);
+
+        fill(l.btn_x, l.btn_y, l.btn_w, l.btn_h, cyan);
+        const Text &bt = text(stack.size() > 1 ? "BACK" : "RESUME", 13 * l.k, dark_ink, true);
+        put(bt, l.btn_x + (l.btn_w - bt.w) / 2, l.btn_y + (l.btn_h - bt.h) / 2);
+
         if (SDL_GetTicks() < toast_until) {
-            const Text &tt = text(toast, 16 * l.k, white, true);
-            const float ty = l.bottom - tt.h - 24 * l.k;
-            fill((ow - tt.w) / 2 - 14 * l.k, ty - 6 * l.k, tt.w + 28 * l.k, tt.h + 12 * l.k, {40, 120, 70, 230});
-            put(tt, (ow - tt.w) / 2, ty);
+            const Text &tst = text(toast, 14 * l.k, white, true);
+            const float tx = l.btn_x - tst.w - 28 * l.k;
+            const float ty = l.foot_y - tst.h - 20 * l.k;
+            fill(tx - 14 * l.k, ty - 7 * l.k, tst.w + 28 * l.k, tst.h + 14 * l.k, {17, 21, 29, 242});
+            fill(tx - 14 * l.k, ty - 7 * l.k, 3 * l.k, tst.h + 14 * l.k, {52, 211, 153, 255});
+            put(tst, tx, ty);
         }
     }
     SDL_SetRenderLogicalPresentation(ren, lw, lh, mode);

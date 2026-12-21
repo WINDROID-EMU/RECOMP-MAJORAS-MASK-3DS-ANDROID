@@ -1,0 +1,355 @@
+package org.recomp3ds.mm3d;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.ActivityInfo;
+import android.database.Cursor;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.provider.OpenableColumns;
+import android.view.View;
+import android.view.WindowManager;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.Toast;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+
+public class SettingsActivity extends Activity {
+    private static final int REQ_PICK_DRIVER = 2001;
+    private static final String TITLE_ID = "0004000000125600";
+
+    private WebView webView;
+    private SharedPreferences prefs;
+
+    private void applyImmersiveFullscreen() {
+        getWindow().getDecorView().setSystemUiVisibility(
+            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                | View.SYSTEM_UI_FLAG_FULLSCREEN);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            getWindow().getAttributes().layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        }
+    }
+
+    private File settingsFile() {
+        File dir = new File(getFilesDir(), TITLE_ID);
+        if (!dir.exists()) dir.mkdirs();
+        return new File(dir, "settings.ini");
+    }
+
+    private File driversDir() {
+        File d = new File(getFilesDir(), "drivers");
+        if (!d.exists()) d.mkdirs();
+        return d;
+    }
+
+    private Map<String, String> readIni() {
+        Map<String, String> map = new LinkedHashMap<>();
+        File f = settingsFile();
+        if (!f.isFile()) return map;
+        try (BufferedReader br = new BufferedReader(new InputStreamReader(new FileInputStream(f), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = br.readLine()) != null) {
+                line = line.trim();
+                if (line.isEmpty() || line.startsWith("#")) continue;
+                int eq = line.indexOf('=');
+                if (eq > 0) map.put(line.substring(0, eq).trim(), line.substring(eq + 1).trim());
+            }
+        } catch (Exception ignored) {}
+        return map;
+    }
+
+    private void writeIni(Map<String, String> map) {
+        File f = settingsFile();
+        StringBuilder sb = new StringBuilder("# written by settings UI\n");
+        for (Map.Entry<String, String> e : map.entrySet()) {
+            sb.append(e.getKey()).append('=').append(e.getValue()).append('\n');
+        }
+        try (OutputStream out = new FileOutputStream(f)) {
+            out.write(sb.toString().getBytes(StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            runOnUiThread(() -> Toast.makeText(this, "Erro ao salvar settings.ini", Toast.LENGTH_SHORT).show());
+        }
+    }
+
+    private static int parseInt(String s, int def) {
+        try { return Integer.parseInt(s); } catch (Exception e) { return def; }
+    }
+
+    private static boolean parseBool(String s, boolean def) {
+        if (s == null) return def;
+        return "1".equals(s) || "true".equalsIgnoreCase(s);
+    }
+
+    private class Bridge {
+        @JavascriptInterface
+        public String getInitialState() {
+            try {
+                Map<String, String> kv = readIni();
+                JSONObject root = new JSONObject();
+
+                JSONObject video = new JSONObject();
+                video.put("scale", kv.getOrDefault("scale", "2"));
+                video.put("tex_filter", kv.getOrDefault("tex_filter", "0"));
+                video.put("msaa", kv.getOrDefault("msaa", "1"));
+                video.put("aniso", kv.getOrDefault("aniso", "1"));
+                video.put("gpu_perf", kv.getOrDefault("gpu_perf", "0"));
+                video.put("fov", parseInt(kv.get("fov"), 100));
+                video.put("fill_screen", parseBool(kv.get("fill_screen"), true));
+                video.put("unlock_fps", parseBool(kv.get("unlock_fps"), false));
+
+                boolean disabled = prefs.getBoolean(LauncherActivity.KEY_DRIVER_DISABLED, false);
+                String activeLib = prefs.getString(LauncherActivity.KEY_DRIVER_LIB, "");
+                String activeLabel = prefs.getString(LauncherActivity.KEY_DRIVER_LABEL, "");
+                if (disabled || activeLib == null || activeLib.isEmpty()) {
+                    video.put("driver", "system");
+                    video.put("customDriverName", "");
+                } else {
+                    video.put("driver", activeLib);
+                    video.put("customDriverName", activeLabel.isEmpty() ? activeLib : activeLabel);
+                }
+                root.put("video", video);
+
+                JSONObject controls = new JSONObject();
+                controls.put("touch_scale", parseInt(kv.get("touch_scale"), 100));
+                controls.put("touch_opacity", parseInt(kv.get("touch_opacity"), 85));
+                controls.put("free_camera", parseBool(kv.get("free_camera"), true));
+                controls.put("camera_invert_y", parseBool(kv.get("camera_invert_y"), false));
+                controls.put("aim_speed", parseInt(kv.get("aim_speed"), 100));
+                root.put("controls", controls);
+
+                JSONObject hud = new JSONObject();
+                hud.put("hud", kv.getOrDefault("hud", "1"));
+                hud.put("hud_scale", parseInt(kv.get("hud_scale"), 100));
+                hud.put("hud_opacity", parseInt(kv.get("hud_opacity"), 100));
+                hud.put("show_fps", parseBool(kv.get("show_fps"), true));
+                hud.put("pip", kv.getOrDefault("pip", "0"));
+                hud.put("pip_size", parseInt(kv.get("pip_size"), 38));
+                hud.put("speed", parseInt(kv.get("speed"), 100));
+                hud.put("volume", parseInt(kv.get("volume"), 100));
+                hud.put("auto_backup", parseBool(kv.get("auto_backup"), true));
+                root.put("hud", hud);
+
+                JSONArray drivers = new JSONArray();
+                File[] files = driversDir().listFiles();
+                if (files != null) {
+                    for (File df : files) {
+                        if (df.isFile() && df.getName().endsWith(".so")) {
+                            JSONObject d = new JSONObject();
+                            d.put("value", df.getName());
+                            d.put("label", df.getName());
+                            drivers.put(d);
+                        }
+                    }
+                }
+                root.put("drivers", drivers);
+                return root.toString();
+            } catch (Exception e) {
+                return "{}";
+            }
+        }
+
+        @JavascriptInterface
+        public void saveSettings(String json) {
+            try {
+                JSONObject root = new JSONObject(json);
+                Map<String, String> kv = readIni();
+
+                if (root.has("video")) {
+                    JSONObject v = root.getJSONObject("video");
+                    kv.put("scale", String.valueOf(v.optInt("scale", 2)));
+                    kv.put("tex_filter", String.valueOf(v.optInt("tex_filter", 0)));
+                    kv.put("msaa", String.valueOf(v.optInt("msaa", 1)));
+                    kv.put("aniso", String.valueOf(v.optInt("aniso", 1)));
+                    kv.put("gpu_perf", String.valueOf(v.optInt("gpu_perf", 0)));
+                    kv.put("fov", String.valueOf(v.optInt("fov", 100)));
+                    kv.put("fill_screen", v.optBoolean("fill_screen", true) ? "1" : "0");
+                    kv.put("unlock_fps", v.optBoolean("unlock_fps", false) ? "1" : "0");
+
+                    String drv = v.optString("driver", "system");
+                    if ("system".equals(drv) || drv.isEmpty()) {
+                        prefs.edit()
+                            .putBoolean(LauncherActivity.KEY_DRIVER_DISABLED, true)
+                            .remove(LauncherActivity.KEY_DRIVER_LIB)
+                            .putString(LauncherActivity.KEY_DRIVER_LABEL, "Sistema")
+                            .apply();
+                    } else {
+                        String lbl = v.optString("customDriverName", drv);
+                        prefs.edit()
+                            .putBoolean(LauncherActivity.KEY_DRIVER_DISABLED, false)
+                            .putString(LauncherActivity.KEY_DRIVER_LIB, drv)
+                            .putString(LauncherActivity.KEY_DRIVER_LABEL, lbl)
+                            .apply();
+                    }
+                }
+
+                if (root.has("controls")) {
+                    JSONObject c = root.getJSONObject("controls");
+                    kv.put("touch_scale", String.valueOf(c.optInt("touch_scale", 100)));
+                    kv.put("touch_opacity", String.valueOf(c.optInt("touch_opacity", 85)));
+                    kv.put("free_camera", c.optBoolean("free_camera", true) ? "1" : "0");
+                    kv.put("camera_invert_y", c.optBoolean("camera_invert_y", false) ? "1" : "0");
+                    kv.put("aim_speed", String.valueOf(c.optInt("aim_speed", 100)));
+                }
+
+                if (root.has("hud")) {
+                    JSONObject h = root.getJSONObject("hud");
+                    kv.put("hud", String.valueOf(h.optInt("hud", 1)));
+                    kv.put("hud_scale", String.valueOf(h.optInt("hud_scale", 100)));
+                    kv.put("hud_opacity", String.valueOf(h.optInt("hud_opacity", 100)));
+                    kv.put("show_fps", h.optBoolean("show_fps", true) ? "1" : "0");
+                    kv.put("pip", String.valueOf(h.optInt("pip", 0)));
+                    kv.put("pip_size", String.valueOf(h.optInt("pip_size", 38)));
+                    kv.put("speed", String.valueOf(h.optInt("speed", 100)));
+                    kv.put("volume", String.valueOf(h.optInt("volume", 100)));
+                    kv.put("auto_backup", h.optBoolean("auto_backup", true) ? "1" : "0");
+                }
+
+                writeIni(kv);
+            } catch (Exception e) {
+                runOnUiThread(() -> Toast.makeText(SettingsActivity.this, "Erro ao salvar", Toast.LENGTH_SHORT).show());
+            }
+        }
+
+        @JavascriptInterface
+        public void pickDriver() {
+            runOnUiThread(() -> {
+                Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                i.addCategory(Intent.CATEGORY_OPENABLE);
+                i.setType("*/*");
+                startActivityForResult(i, REQ_PICK_DRIVER);
+            });
+        }
+
+        @JavascriptInterface
+        public void resetDriver() {
+            prefs.edit()
+                .putBoolean(LauncherActivity.KEY_DRIVER_DISABLED, true)
+                .remove(LauncherActivity.KEY_DRIVER_LIB)
+                .putString(LauncherActivity.KEY_DRIVER_LABEL, "Sistema")
+                .apply();
+        }
+
+        @JavascriptInterface
+        public void close() {
+            runOnUiThread(SettingsActivity.this::finish);
+        }
+    }
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+        applyImmersiveFullscreen();
+        prefs = getSharedPreferences(LauncherActivity.PREFS_NAME, MODE_PRIVATE);
+
+        webView = new WebView(this);
+        webView.setBackgroundColor(0xFF0B0D11);
+        WebSettings ws = webView.getSettings();
+        ws.setJavaScriptEnabled(true);
+        ws.setDomStorageEnabled(true);
+        ws.setAllowFileAccess(true);
+        webView.setWebViewClient(new WebViewClient());
+        webView.addJavascriptInterface(new Bridge(), "AndroidBridge");
+        setContentView(webView);
+        webView.loadUrl("file:///android_asset/settings.html");
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        applyImmersiveFullscreen();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) applyImmersiveFullscreen();
+    }
+
+    private String queryName(Uri uri) {
+        try (Cursor c = getContentResolver().query(uri, null, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                int idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (idx >= 0) return c.getString(idx);
+            }
+        } catch (Exception ignored) {}
+        return "driver.so";
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_PICK_DRIVER || resultCode != RESULT_OK || data == null || data.getData() == null) return;
+        Uri uri = data.getData();
+        String name = queryName(uri);
+        File dstDir = driversDir();
+        String installedName = null;
+        try (InputStream in = getContentResolver().openInputStream(uri)) {
+            if (in == null) return;
+            if (name.toLowerCase().endsWith(".zip")) {
+                try (ZipInputStream zis = new ZipInputStream(in)) {
+                    ZipEntry e;
+                    while ((e = zis.getNextEntry()) != null) {
+                        if (!e.isDirectory() && e.getName().endsWith(".so")) {
+                            String outName = new File(e.getName()).getName();
+                            File outFile = new File(dstDir, outName);
+                            try (OutputStream out = new FileOutputStream(outFile)) {
+                                byte[] buf = new byte[32 * 1024];
+                                int n;
+                                while ((n = zis.read(buf)) > 0) out.write(buf, 0, n);
+                            }
+                            installedName = outName;
+                            break;
+                        }
+                    }
+                }
+            } else if (name.toLowerCase().endsWith(".so")) {
+                File outFile = new File(dstDir, name);
+                try (OutputStream out = new FileOutputStream(outFile)) {
+                    byte[] buf = new byte[32 * 1024];
+                    int n;
+                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                }
+                installedName = name;
+            }
+        } catch (Exception e) {
+            Toast.makeText(this, "Erro ao instalar driver", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (installedName != null) {
+            prefs.edit()
+                .putBoolean(LauncherActivity.KEY_DRIVER_DISABLED, false)
+                .putString(LauncherActivity.KEY_DRIVER_LIB, installedName)
+                .putString(LauncherActivity.KEY_DRIVER_LABEL, installedName)
+                .apply();
+            final String safe = installedName.replace("'", "");
+            webView.evaluateJavascript("window.onDriverUpdated('" + safe + "','" + safe + "');", null);
+        } else {
+            Toast.makeText(this, "Nenhum .so encontrado no arquivo", Toast.LENGTH_SHORT).show();
+        }
+    }
+}

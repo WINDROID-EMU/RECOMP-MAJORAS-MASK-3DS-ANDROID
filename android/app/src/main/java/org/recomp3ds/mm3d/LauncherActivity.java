@@ -196,7 +196,11 @@ public class LauncherActivity extends Activity {
         gearBtn.setGravity(Gravity.CENTER);
         gearBtn.setBackground(roundRect(0x881B1126, 24, 0x88E9D5FF, 1));
         gearBtn.setContentDescription("Configurações");
-        gearBtn.setOnClickListener(v -> openSettingsDialog());
+        gearBtn.setOnClickListener(v -> startActivity(new Intent(this, SettingsActivity.class)));
+        gearBtn.setOnLongClickListener(v -> {
+            openSettingsDialog();
+            return true;
+        });
         FrameLayout.LayoutParams glp = new FrameLayout.LayoutParams(dp(48), dp(48), Gravity.TOP | Gravity.END);
         glp.topMargin = dp(18);
         glp.rightMargin = dp(20);
