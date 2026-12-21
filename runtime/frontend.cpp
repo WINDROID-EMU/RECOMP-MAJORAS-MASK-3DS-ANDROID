@@ -1155,9 +1155,9 @@ static void present() {
         return;
     }
     // MM3D EUR Rev 1 (0004000000125600): unlock engine frame divisor (0x6a3a14: 2 -> 1) & swap limit (16 -> 8)
-    if (g_game.program_id == 0x0004000000125600ull) {
-        const u32 cur_div = r32(0x6a3a14u);
-        if (g_settings.unlock_fps) {
+    if (g_game.program_id == 0x0004000000125600ull && g_settings.unlock_fps) {
+        if (std::unique_lock<std::mutex> lk(kernel::kmutex, std::try_to_lock); lk.owns_lock()) {
+            const u32 cur_div = r32(0x6a3a14u);
             if (cur_div == 2) w32(0x6a3a14u, 1);
             const u32 obj = r32(0x6a3a4cu);
             if (obj >= 0x00100000u && obj < 0x10000000u && r32(obj + 0xc8u) == 16) w32(obj + 0xc8u, 8);
