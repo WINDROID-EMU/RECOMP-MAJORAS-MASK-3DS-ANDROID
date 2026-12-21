@@ -1,159 +1,172 @@
-# 3dsrecomp
+<p align="center">
+  <img src="android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png" alt="MM3D Recomp Icon" width="140" />
+</p>
 
-A static recompiler that turns **Nintendo 3DS** games into native applications for **macOS** (Apple Silicon),
-**Linux** (x86-64, Vulkan) and **iOS/iPadOS**.
+<h1 align="center">MM3D Recomp</h1>
 
-The game's ARM11 code is translated to C ahead of time and compiled for the host. The 3DS itself (the Horizon
-kernel and services, the PICA200 GPU, the DSP audio, the input devices) is replaced by host implementations. It
-is not an emulator: the game runs as a native program, rendered with Metal or Vulkan at up to 4x resolution.
+<p align="center">
+  <strong>The Legend of Zelda: Majora's Mask 3D</strong> recompilado estaticamente para execução nativa em
+  <strong>Android (arm64-v8a)</strong>, <strong>Linux (x86-64 / Vulkan)</strong>, <strong>macOS (Apple Silicon / Metal)</strong> e <strong>iOS/iPadOS</strong>.
+</p>
 
-> No Nintendo files are included in this repository: no game code, no assets, no keys, no generated C. You need
-> your own dump; the game is recompiled on your machine from your own files.
+<p align="center">
+  <img src="android/app/src/main/res/drawable/mm3d_banner.png" alt="The Legend of Zelda: Majora's Mask 3D Banner" width="520" />
+</p>
 
-## Games
+---
 
-| Game | Version | `-DGAME=` |
-|---|---|---|
-| Super Mario 3D Land | EUR | `sm3dl` |
-| New Super Mario Bros. 2 | USA, EUR | `nsmb2` |
-| Mario Kart 7 | EUR | `mk7` |
-| The Legend of Zelda: Ocarina of Time 3D | EUR | `oot3d` |
-| The Legend of Zelda: Majora's Mask 3D | EUR (eShop) | `mm3d` |
-| Metroid: Samus Returns | USA, EUR | `metroid` |
-| Animal Crossing: New Leaf – Welcome amiibo | USA, EUR (eShop) | `acnl` |
-| Tomodachi Life | USA, EUR | `tomodachi` |
-| Hey! Pikmin | EUR | `pikmin` |
-| Picross 3D: Round 2 | EUR (eShop) | `picross` |
-| Pullblox | EUR (eShop) | `pullblox` |
-| Kid Icarus: Uprising | EUR | `kiu` |
-| Star Fox 64 3D | EUR | `starfox` |
-| The Legend of Zelda: A Link Between Worlds | EUR | `albw` |
-| Kirby: Triple Deluxe | EUR | `kirbytd` |
-| Kirby: Planet Robobot | all regions | `kirbypr` |
-| Captain Toad: Treasure Tracker | EUR | `captaintoad` |
+O **MM3D Recomp** é um projeto baseado no **3dsrecomp** focado em transformar **The Legend of Zelda: Majora's Mask 3D** em um aplicativo nativo. O código ARM11 do jogo é traduzido antecipadamente (AOT) para C e compilado diretamente para a plataforma alvo, enquanto o kernel Horizon, os serviços do sistema, a GPU PICA200 e o áudio DSP são substituídos por implementações nativas no host.
 
-All of them run at full speed with music and sound. Online play, StreetPass, SpotPass, amiibo, QR codes and the
-camera are not supported. Homebrew (`.3dsx`, devkitARM + libctru) goes through the same pipeline.
+**Não é um emulador:** o jogo roda como código nativo, renderizado via **Vulkan** ou **Metal** em até **4×** a resolução original.
 
-Kid Icarus: Uprising's aiming, done with the stylus on a 3DS, also works with the right stick or the mouse.
-Ocarina of Time 3D gets a free camera on the right stick, like Majora's Mask 3D's on the C-stick (Z-targeting puts
-it back behind Link; the in-game menu turns it off or inverts it).
+> **Aviso legal:** Nenhum arquivo da Nintendo é incluído neste repositório (sem código do jogo, sem assets, sem chaves e sem C gerado). Você precisa do seu próprio dump legal do jogo; a recompilação é feita localmente a partir dos seus arquivos.
 
-Some games (Tomodachi Life, NSMB2, Mario Kart 7, Pullblox) need the Mii data or shared font system archives.
-Open-source replacements can be imported from an Azahar source checkout:
-`python3 tools/import_system_archives.py <azahar dir>`.
+## Sobre o jogo alvo
 
-## Building a game
+| Propriedade | Valor |
+|---|---|
+| Jogo | The Legend of Zelda: Majora's Mask 3D |
+| Região / Formato | EUR (eShop / `.3ds` / `.cci` / `.cxi` / `.cia`) |
+| Title ID | `0004000000125600` |
+| Product Code | `CTR-P-AJRP` |
+| Identificador `-DGAME=` | `mm3d` |
+| Pacote Android | `org.recomp3ds.mm3d` |
+
+## Principais recursos
+
+- **Execução nativa AOT:** código ARMv6K + Thumb + VFPv2 recompilado para C e compilado com Clang/LLVM.
+- **Renderização moderna (Vulkan / Metal):**
+  - Resolução interna de até **4×**, MSAA, filtro anisotrópico e upscaling opcional de texturas.
+  - **Render Graph** dedicado no backend Vulkan para gerenciamento de passes e sincronização.
+  - Pré-compilação offline de shaders (`--emit-shaders`) e cache de pipelines/SPIR-V (`.vkpc` e `.spv`) para reduzir engasgos em tempo de execução.
+- **Câmera livre (C-stick):** controle de câmera no analógico direito, mantendo o Z-targeting para centralizar atrás do Link (pode ser invertida ou desativada no menu).
+- **Opções por abas e desbloqueio de FPS:** menu in-game redesenhado com abas e suporte a `unlock_fps`.
+- **Port Android (`arm64-v8a`):**
+  - Interface launcher, tela de configurações (`settings.html`), controles por toque e suporte a gamepads.
+  - Suporte ao carregamento de driver **Mesa Turnip** em espaço de usuário (**sem root**) via `libadrenotools` + `volk` para GPUs Adreno 6xx/650 (ex.: Moto G100 / Snapdragon 870).
+- **Telas flexíveis:** múltiplos layouts de tela (empilhada, lado a lado, apenas tela superior, janelas separadas no desktop).
+- **Saves em nuvem (opcional):** compatível com buckets S3 (Backblaze B2, Cloudflare R2, AWS S3, MinIO) e importação de backups do Checkpoint via `tools/checkpoint_cloud.py`.
+
+---
+
+## Como compilar no Desktop (Linux / macOS)
+
+### Dependências
 
 **macOS:**
-
 ```sh
 brew install llvm cmake ninja sdl3
 ```
 
-**Linux** (Vulkan 1.3 GPU; Arch-based example):
-
+**Linux (exemplo Arch, requer GPU Vulkan 1.3):**
 ```sh
 sudo pacman -S clang cmake ninja sdl3 vulkan-icd-loader vulkan-headers shaderc freetype2 harfbuzz fontconfig curl ffmpeg
 ```
 
-**In one step:** `python3 tools/port.py <dump> [<name>] [--app]` extracts the dump, recompiles it, builds it and,
-with `--app`, makes an app of it (each step skipped when already done; keys are looked for next to the dump, in the
-current folder and in Azahar's or Citra's `sysdata`). `--launcher` builds one program with a game list holding every
-recompiled game (`build-all/recomp`, `cmake -DGAMES=all`; with `--app`, an app of it). The steps it runs:
+### Passo único
 
-1. **Extract** a decrypted `.cci`/`.3ds`/`.cxi` dump:
+```sh
+python3 tools/port.py MM3D.3ds mm3d --app
+```
 
+O script extrai o dump, recompila o código, compila o binário e (com `--app`) gera o aplicativo empacotado.
+
+### Passo a passo manual
+
+1. **Extrair** seu dump descriptografado (`.3ds` / `.cci` / `.cxi`):
    ```sh
-   python3 tools/extract.py "Super Mario 3D Land.cci" data/sm3dl
+   python3 tools/extract.py MM3D.3ds data/mm3d
+   ```
+   > Para dumps criptografados ou `.cia`, forneça as chaves do seu console: `--boot9 boot9.bin` (e `--keys aes_keys.txt` para CIA / `--seeddb seeddb.bin` quando usar seed crypto). Use `--no-unpack` para economizar espaço em disco.
+
+2. **Recompilar** o código ARM11 para C:
+   ```sh
+   tools/regen.sh data/mm3d mm3d
    ```
 
-   Encrypted dumps and eShop `.cia` files are decrypted with your own console's keys: `--boot9 boot9.bin`, plus
-   `--keys aes_keys.txt` for a CIA, and `--seeddb seeddb.bin` (or `--seed <hex>`) for titles using seed crypto.
-   `--no-unpack` skips unpacking the RomFS for inspection, saving disk space on large games.
-
-2. **Recompile** the code to C (a few seconds):
-
+3. **Compilar** o executável nativo:
    ```sh
-   tools/regen.sh data/sm3dl sm3dl
-   ```
-
-3. **Build**:
-
-   ```sh
-   cmake -S . -B build -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DGAME=sm3dl
+   cmake -S . -B build -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DGAME=mm3d
    ninja -C build
    ```
 
-4. **Play**: `./build/sm3dl data/sm3dl`, or make an app with `tools/bundle_macos.sh sm3dl data/sm3dl`
-   (Linux: `tools/bundle_linux.sh`, iOS: `tools/bundle_ios.sh`; `--games <name>...` for a multi-game build; see the
-   scripts for options).
+4. **Jogar:**
+   ```sh
+   ./build/mm3d data/mm3d
+   ```
+   Para empacotar: `tools/bundle_linux.sh mm3d data/mm3d`, `tools/bundle_macos.sh mm3d data/mm3d` ou `tools/bundle_ios.sh mm3d data/mm3d`.
 
-**Tests:** `python3 tools/gametest.py` plays every game you have through scripted runs and checks them
-(`tests/README.md`). They run in deterministic mode (`RECOMP_DETERMINISTIC=1`): a run gives the same pictures every
-time, faster than the 3DS.
+Os saves ficam em `save/0004000000125600/` (`~/.local/share/3dsrecomp/` no Linux ou `~/Library/Application Support/3dsrecomp/` em app bundles no macOS).
 
-Saves go to `save/<title id>/` (`~/Library/Application Support/3dsrecomp/` for app bundles,
-`~/.local/share/3dsrecomp/` on Linux). A real console's save goes in its `savedata/` folder; Checkpoint backups leave
-out empty folders, and Mario Kart 7 resets a save whose empty `replay_` folder is missing.
+---
 
-## Controls
+## Port Android (`arm64-v8a`)
 
-| 3DS | Keyboard | Gamepad |
+O esqueleto Android está em [`android/`](android/) e compila o app **MM3D Recomp** (`org.recomp3ds.mm3d`) usando **JDK 17**, **Android SDK** (`compileSdk 35`, `minSdk 30`) e **Android NDK r27** (`27.2.12479018`).
+
+1. **Preparar dependências e verificar o toolchain:**
+   ```sh
+   bash android/setup_deps.sh
+   ```
+   Isso clona `SDL3`, `freetype`, `harfbuzz`, `volk` e `libadrenotools` em `external/`.
+
+2. **Enviar os dados extraídos do jogo para o dispositivo via `adb`:**
+   ```sh
+   bash android/push_mm3d_data.sh
+   ```
+   Os arquivos (`exheader.bin`, `code.bin`, `info.json`, `romfs.bin`, `exefs/` e `pipelines.bin`) são enviados para:
+   ```text
+   /sdcard/Android/data/org.recomp3ds.mm3d/files/game/
+   ```
+
+3. **Driver Mesa Turnip (opcional, Adreno 650 / Moto G100, sem root):**
+   Consulte [`android/TURNIP.md`](android/TURNIP.md) para baixar o `vulkan.adreno.so` e enviá-lo para:
+   ```text
+   /sdcard/Android/data/org.recomp3ds.mm3d/files/drivers/
+   ```
+   Se o driver customizado não estiver presente ou falhar ao carregar, o app faz fallback automático para a `libvulkan.so` do sistema.
+
+Mais detalhes técnicos do port estão em [`android/README.md`](android/README.md).
+
+---
+
+## Controles
+
+| 3DS | Teclado | Gamepad |
 |---|---|---|
-| Circle pad | Arrow keys | Left stick |
-| D-pad | I J K L | D-pad |
-| A / B / X / Y | X / Z / S / A | East / South / North / West |
-| L / R | Q / W | Shoulders |
-| ZL / ZR | 1 / 2 | Triggers |
-| C-stick (Circle Pad Pro) | | Right stick |
-| Start / Select | Enter / Backspace | Start / Back |
-| Touch screen | Mouse | |
+| Circle Pad | Setas | Analógico esquerdo |
+| D-Pad | `I` `J` `K` `L` | D-Pad |
+| A / B / X / Y | `X` / `Z` / `S` / `A` | East / South / North / West |
+| L / R | `Q` / `W` | Shoulders (LB / RB) |
+| ZL / ZR | `1` / `2` | Triggers (LT / RT) |
+| C-stick (câmera) | — | Analógico direito |
+| Start / Select | `Enter` / `Backspace` | Start / Back |
+| Touch screen | Mouse | — |
 
-- **Esc** opens the in-game menu: saves and backups, cloud saves, clock, graphics, speed and volume.
-- **F2** cycles the screen layout (stacked, side by side, top only, …), **Tab** swaps the screens,
-  **F3** cycles the internal resolution, **F11** toggles fullscreen.
-- When a game opens the system keyboard, you type with your real keyboard.
+Atalhos no desktop:
+- **`Esc`**: abre o menu in-game (saves, gráficos, velocidade, áudio, nuvem).
+- **`F2`**: alterna o layout das telas.
+- **`Tab`**: inverte a posição das telas.
+- **`F3`**: altera a resolução interna.
+- **`F11`**: alterna tela cheia.
 
-## Features
+---
 
-- **Upscaled rendering** on Metal or Vulkan: internal resolution up to 4x (chosen automatically from the window
-  size and GPU load), MSAA, anisotropic filtering and optional texture upscaling. Shaders are precompiled so the
-  shader compiler stays out of gameplay.
-- **Separate windows**: the top and bottom screens can each go on their own display.
-- **One-screen play**: games with a profile (`games/<title id>/profile.txt`) switch automatically to the screen
-  that matters, show the hidden screen in a corner, and draw the bottom screen's information as an extra HUD.
-  Animal Crossing: New Leaf plays entirely on the top screen, with item stacks in the pockets as in New Horizons.
-- **Cloud saves** through your own S3-compatible bucket (Backblaze B2, Cloudflare R2, AWS S3, MinIO), shared
-  between Macs, PCs, iPhones and iPads. Saves from a real 3DS (Checkpoint backups) can be uploaded with
-  `tools/checkpoint_cloud.py`.
-- **iPhone and iPad** builds with touch controls and gamepad support, one game per app or several in one.
+## Estrutura do projeto
 
-## How it works
+- [`tools/extract.py`](tools/extract.py): leitura e extração de NCSD/NCCH/CIA/3DSX, descriptografia e extração da RomFS.
+- [`tools/recomp/`](tools/recomp/): recompilador estático em Python (ARMv6K, Thumb, VFPv2 → funções C).
+- [`games/0004000000125600/`](games/0004000000125600/): metadados específicos de Majora's Mask 3D (`functions.txt`, `pipelines.bin`).
+- [`runtime/`](runtime/):
+  - `core.cpp`, `kernel.cpp`: espaço de endereçamento de 4 GiB, threads, sincronização e SVCs.
+  - `services/`: HLE dos serviços do 3DS (`fs`, `gsp`, `hid`, `apt`, `dsp`, `ldr:ro`, etc.).
+  - `gpu/`: implementação da PICA200 em Vulkan (com Render Graph e pré-compilação de shaders) e Metal.
+  - `audio/`: HLE do firmware de áudio DSP.
+- [`android/`](android/): projeto Gradle/CMake, launcher Java, configurações HTML e carregador Turnip.
 
-- `tools/extract.py` parses NCSD/NCCH/CIA/3DSX, decrypts and decompresses the code, and extracts the RomFS.
-- `tools/recomp/` is the recompiler (Python). It decodes ARMv6K ARM and Thumb code (with VFPv2), discovers
-  functions and jump tables, and emits one C function per guest function. Guest registers become C locals;
-  unexpected returns and indirect jumps go through a dispatcher. Games that keep their code in CRO modules
-  (relocatable code loaded at run time, e.g. Animal Crossing) have each module recompiled at a fixed address.
-  `tools/test_cpu.py` differentially tests the generated code against Unicorn; `gen.py --verify-stores` makes the
-  generated code check the registers it leaves out when it saves them around calls.
-- `runtime/` replaces the 3DS:
-  - `core.cpp`: a 4 GiB host reservation mirrors the guest address space.
-  - `kernel.cpp`: threads, synchronization, memory and the SVC interface, with the 3DS's priority scheduling.
-  - `services/`: HLE of the system services (fs, gsp, hid, apt, dsp, ldr:ro, …).
-  - `gpu/`: the PICA200 on Metal, Vulkan, or a software reference rasterizer. Vertex programs become compute
-    kernels and the fragment pipeline becomes generated shaders.
-  - `audio/`: HLE of the DSP audio firmware.
+---
 
-Code the recompiler missed is recompiled on the fly when the source tree is present and recorded so that
-`tools/regen.sh` includes it next time. Many `RECOMP_*` and `GPU_*` environment variables exist for debugging and
-scripted testing (input scripts, screenshots, memory dumps, speed control); see `runtime/` for details. Two for
-finding why a game hangs: `RECOMP_WATCH=<address>[+<bytes>]` logs every write to that guest memory with the code that
-made it (Linux x86-64; a live script's `WATCH` arms it later), and `RECOMP_SCHEDLOG=all` logs every thread's waits
-and wake-ups.
+## Licença
 
-## License
-
-The recompiler, runtime and tools are licensed under the [European Union Public Licence v1.2](LICENSE) (EUPL-1.2).
-This covers this repository only: the games, and anything extracted or generated from them, remain their owners'.
+O recompilador, runtime e ferramentas são licenciados sob a [**European Union Public Licence v1.2 (EUPL-1.2)**](LICENSE).
+Essa licença cobre apenas o código deste repositório; o jogo **The Legend of Zelda: Majora's Mask 3D** e quaisquer arquivos extraídos ou gerados a partir dele pertencem aos seus respectivos detentores de direitos.
