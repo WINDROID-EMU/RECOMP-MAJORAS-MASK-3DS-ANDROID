@@ -87,7 +87,10 @@ public class MainActivity extends SDLActivity {
                 String dirPath = internalDrivers.getAbsolutePath() + "/";
                 Os.setenv("RECOMP_TURNIP_DIR", dirPath, true);
                 Os.setenv("RECOMP_TURNIP_LIB", chosen.getName(), true);
-                Log.i(TAG, "Selected Turnip driver: " + dirPath + chosen.getName());
+                Log.i(TAG, "Turnip driver carregado: " + dirPath + chosen.getName());
+            } else {
+                Log.w(TAG, "Nenhum Turnip driver .so encontrado em " + internalDrivers.getAbsolutePath()
+                    + " — usando Vulkan do sistema");
             }
         } catch (Throwable t) {
             Log.e(TAG, "Failed preparing Turnip driver env", t);
@@ -111,8 +114,10 @@ public class MainActivity extends SDLActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         LauncherActivity.extractBundledShaders(this);
-        prepareTurnipEnv();
         super.onCreate(savedInstanceState);
+        // prepareTurnipEnv precisa rodar DEPOIS de super.onCreate() para que
+        // getSharedPreferences, getFilesDir, getExternalFilesDir funcionem corretamente.
+        prepareTurnipEnv();
         setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
         applyImmersiveFullscreen();
     }
