@@ -77,12 +77,14 @@ public class MainActivity extends SDLActivity {
                 }
             }
 
-            // List all staged .so files for diagnosis
+            // List all staged .so files for diagnosis (and ensure permissions for drivers installed via SettingsActivity)
             File[] staged = internalDrivers.listFiles();
             if (staged != null) {
                 Log.d(TAG, "Staged drivers count: " + staged.length);
                 for (File f : staged) {
                     if (f.isFile() && f.getName().endsWith(".so")) {
+                        if (!f.canRead()) f.setReadable(true, true);
+                        if (!f.canExecute()) f.setExecutable(true, true);
                         Log.d(TAG, "  available: " + f.getName()
                             + " size=" + f.length()
                             + " readable=" + f.canRead()

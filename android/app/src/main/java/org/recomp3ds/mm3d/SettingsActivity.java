@@ -324,6 +324,8 @@ public class SettingsActivity extends Activity {
                                 int n;
                                 while ((n = zis.read(buf)) > 0) out.write(buf, 0, n);
                             }
+                            outFile.setReadable(true, true);
+                            outFile.setExecutable(true, true);
                             installedName = outName;
                             break;
                         }
@@ -336,6 +338,8 @@ public class SettingsActivity extends Activity {
                     int n;
                     while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
                 }
+                outFile.setReadable(true, true);
+                outFile.setExecutable(true, true);
                 installedName = name;
             }
         } catch (Exception e) {
