@@ -46,6 +46,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
@@ -60,6 +61,14 @@ public class LauncherActivity extends Activity {
     // Link direto de download (.7z com os dados do jogo) - MediaFire
     public static final String DEFAULT_ROM_URL =
         "https://download1591.mediafire.com/lqiqpp5hngoghUfe6tTU_MXUne34bu9tr_jYDIV6F5bW8PSY47vKrku36VMNw9hye33NVdpIhGkcflluq6CWGooi568CJ-vREXOe8c1-IDRnlzSod-F1CGEavZ99RBpUhFele1xPuG_EODK4ch2e1RxUkSdSor6kaw5z4uzJMHXSxus/2hx4t2706r7vp94/MM3D.7z";
+
+    // GitHub release check (releases do app Android)
+    private static final String GITHUB_OWNER = "WINDROID-EMU";
+    private static final String GITHUB_REPO = "RECOMP-MAJORAS-MASK-3DS-ANDROID";
+    private static final String GITHUB_API_LATEST =
+        "https://api.github.com/repos/" + GITHUB_OWNER + "/" + GITHUB_REPO + "/releases/latest";
+    private static final String PREF_LAST_UPDATE_CHECK = "last_update_check_ts";
+    private static final long UPDATE_CHECK_INTERVAL_MS = 24L * 60L * 60L * 1000L; // 24 h
 
     private static final int REQ_PICK_DRIVER = 1001;
     private static final int REQ_PICK_GAME_DIR = 1002;
@@ -299,6 +308,7 @@ public class LauncherActivity extends Activity {
 
         setContentView(root);
         refreshStatus();
+        checkForUpdates();
 
         // First launch without game data: request storage permission automatically
         if (!hasGameData()) {
@@ -379,6 +389,13 @@ public class LauncherActivity extends Activity {
 
         if (btnPerm.getParent() instanceof ViewGroup) ((ViewGroup) btnPerm.getParent()).removeView(btnPerm);
         buttons.addView(btnPerm);
+
+        Button btnCheckUpdate = makeButton("Verificar Atualizações", 0xFF312144, Color.WHITE);
+        btnCheckUpdate.setOnClickListener(v -> {
+            dialog.dismiss();
+            checkForUpdates();
+        });
+        buttons.addView(btnCheckUpdate);
 
         Button btnClose = makeButton("Fechar", 0xFF4B2E6B, Color.WHITE);
         btnClose.setOnClickListener(v -> dialog.dismiss());
@@ -895,6 +912,139 @@ public class LauncherActivity extends Activity {
         boolean perm = hasAllFilesPermission();
         statusPerm.setText("Arquivos: " + (perm ? "Permissão concedida" : "Permissão pendente"));
         btnPerm.setVisibility(perm ? View.GONE : View.VISIBLE);
+    }
+
+    /* -------------------------------------------------------------
+     * Verificação de atualização via GitHub Releases API
+     * ------------------------------------------------------------- */
+
+    private void checkForUpdates() {
+        // evita consultar a API a cada abertura (respeita o intervalo de 24 h)
+        long last = prefs.getLong(PREF_LAST_UPDATE_CHECK, 0);
+        if (System.currentTimeMillis() - last < UPDATE_CHECK_INTERVAL_MS) return;
+        prefs.edit().putLong(PREF_LAST_UPDATE_CHECK, System.currentTimeMillis()).apply();
+
+        new Thread(() -> {
+            String current = getCurrentVersion();
+            String latest = null;
+            String htmlUrl = null;
+            HttpURLConnection conn = null;
+            try {
+                URL url = new URL(GITHUB_API_LATEST);
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setConnectTimeout(15000);
+                conn.setReadTimeout(15000);
+                conn.setInstanceFollowRedirects(false);
+                conn.setRequestProperty("User-Agent", "MM3D-Recomp-Android");
+                conn.setRequestProperty("Accept", "application/vnd.github+json");
+                int code = conn.getResponseCode();
+                if (code != HttpURLConnection.HTTP_OK) {
+                    Log.e(TAG, "GitHub API HTTP " + code);
+                    return;
+                }
+                StringBuilder sb = new StringBuilder();
+                try (InputStream in = conn.getInputStream()) {
+                    byte[] buf = new byte[8192];
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        sb.append(new String(buf, 0, n, StandardCharsets.UTF_8));
+                    }
+                }
+                String json = sb.toString();
+                latest = extractJsonField(json, "tag_name");
+                htmlUrl = extractJsonField(json, "html_url");
+            } catch (Exception e) {
+                Log.e(TAG, "Falha ao verificar atualização no GitHub", e);
+                return;
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+
+            if (latest == null || latest.isEmpty()) return;
+
+            String curNorm = normalizeVersion(current);
+            String latNorm = normalizeVersion(latest);
+            boolean hasUpdate = !curNorm.equals(latNorm);
+            final String fLatest = latest;
+            final String fHtmlUrl = htmlUrl;
+            runOnUiThread(() -> {
+                if (hasUpdate && fHtmlUrl != null && !fHtmlUrl.isEmpty()) {
+                    showUpdateDialog(current, fLatest, fHtmlUrl);
+                } else {
+                    Log.i(TAG, "Versão atual: " + current + " | Última no GitHub: " + fLatest + " (sem atualização)");
+                }
+            });
+        }).start();
+    }
+
+    private String getCurrentVersion() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (PackageManager.NameNotFoundException e) {
+            return "desconhecida";
+        }
+    }
+
+    private String normalizeVersion(String v) {
+        if (v == null) return "";
+        v = v.trim();
+        if (v.startsWith("v") || v.startsWith("V")) v = v.substring(1);
+        return v;
+    }
+
+    // Extrai o valor de um campo string simples de um JSON (ex: "tag_name": "v0.1.0")
+    private String extractJsonField(String json, String field) {
+        if (json == null) return null;
+        String key = "\"" + field + "\"";
+        int idx = json.indexOf(key);
+        if (idx < 0) return null;
+        int colon = json.indexOf(':', idx);
+        if (colon < 0) return null;
+        int start = json.indexOf('"', colon + 1);
+        if (start < 0) return null;
+        int end = json.indexOf('"', start + 1);
+        if (end < 0) return null;
+        return json.substring(start + 1, end);
+    }
+
+    private void showUpdateDialog(String current, String latest, String htmlUrl) {
+        AlertDialog.Builder builder = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(roundRect(0xF01B1126, 16, 0x66C084FC, 1));
+        box.setPadding(dp(18), dp(16), dp(18), dp(12));
+
+        TextView title = new TextView(this);
+        title.setText("Atualização Disponível");
+        title.setTextColor(Color.WHITE);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        box.addView(title);
+
+        TextView msg = new TextView(this);
+        msg.setText("Versão instalada: " + current + "\nÚltima versão: " + latest
+            + "\n\nDeseja abrir a página de releases no GitHub para baixar a atualização?");
+        msg.setTextColor(0xFFD8CBE8);
+        msg.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        box.addView(msg);
+
+        Button btnUpdate = makeButton("Abrir GitHub Releases", 0xFF7C3AED, Color.WHITE);
+        btnUpdate.setOnClickListener(v -> {
+            builder.create().dismiss();
+            openUrlInBrowser(htmlUrl);
+        });
+        box.addView(btnUpdate);
+
+        Button btnLater = makeButton("Depois", 0xFF241833, 0xFFD8CBE8);
+        btnLater.setOnClickListener(v -> builder.create().dismiss());
+        box.addView(btnLater);
+
+        AlertDialog dialog = builder.setView(box).create();
+        if (dialog.getWindow() != null) {
+            dialog.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
+        }
+        dialog.setOnDismissListener(d -> applyImmersiveFullscreen());
+        dialog.show();
     }
 
     private void requestManageStorage() {
