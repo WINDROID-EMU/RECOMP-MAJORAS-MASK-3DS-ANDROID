@@ -37,7 +37,17 @@ public class MainActivity extends SDLActivity {
             Os.setenv("RECOMP_TURNIP_TMP", internalTmp.getAbsolutePath() + "/", true);
 
             SharedPreferences prefs = getSharedPreferences(LauncherActivity.PREFS_NAME, MODE_PRIVATE);
-            if (prefs.getBoolean(LauncherActivity.KEY_DRIVER_DISABLED, false)) {
+            boolean driverDisabled = prefs.getBoolean(LauncherActivity.KEY_DRIVER_DISABLED, false);
+            String selectedLib = prefs.getString(LauncherActivity.KEY_DRIVER_LIB, "");
+            String selectedLabel = prefs.getString(LauncherActivity.KEY_DRIVER_LABEL, "");
+
+            Log.d(TAG, "=== prepareTurnipEnv diagnóstico ===");
+            Log.d(TAG, "internalDrivers=" + internalDrivers.getAbsolutePath());
+            Log.d(TAG, "driverDisabled=" + driverDisabled);
+            Log.d(TAG, "selectedLib=" + selectedLib);
+            Log.d(TAG, "selectedLabel=" + selectedLabel);
+
+            if (driverDisabled) {
                 Os.unsetenv("RECOMP_TURNIP_DIR");
                 Os.unsetenv("RECOMP_TURNIP_LIB");
                 Log.i(TAG, "Custom Turnip driver disabled by user; using system Vulkan");
@@ -59,39 +69,78 @@ public class MainActivity extends SDLActivity {
                                 dst.setReadable(true, true);
                                 dst.setExecutable(true, true);
                                 Log.i(TAG, "Staged Turnip driver: " + dst.getAbsolutePath());
+                            } else {
+                                Log.d(TAG, "Driver already staged (up to date): " + dst.getAbsolutePath());
                             }
                         }
                     }
                 }
             }
 
+            // List all staged .so files for diagnosis
+            File[] staged = internalDrivers.listFiles();
+            if (staged != null) {
+                Log.d(TAG, "Staged drivers count: " + staged.length);
+                for (File f : staged) {
+                    if (f.isFile() && f.getName().endsWith(".so")) {
+                        Log.d(TAG, "  available: " + f.getName()
+                            + " size=" + f.length()
+                            + " readable=" + f.canRead()
+                            + " executable=" + f.canExecute());
+                    }
+                }
+            }
+
             // Prefer the driver manually selected in LauncherActivity
-            String selectedLib = prefs.getString(LauncherActivity.KEY_DRIVER_LIB, "");
             File chosen = null;
             if (!selectedLib.isEmpty()) {
                 File cand = new File(internalDrivers, selectedLib);
-                if (cand.isFile()) chosen = cand;
+                if (cand.isFile() && cand.canRead() && cand.canExecute()) {
+                    chosen = cand;
+                    Log.i(TAG, "Using manually selected driver: " + selectedLib);
+                } else {
+                    Log.w(TAG, "Selected driver not usable: " + selectedLib
+                        + " (exists=" + cand.exists()
+                        + " readable=" + cand.canRead()
+                        + " executable=" + cand.canExecute() + ")");
+                }
             }
-            if (chosen == null) {
-                File[] staged = internalDrivers.listFiles();
-                if (staged != null) {
-                    for (File f : staged) {
-                        if (f.isFile() && f.getName().endsWith(".so")) {
-                            chosen = f;
-                            if (f.getName().contains("freedreno") || f.getName().contains("turnip")) break;
+
+            // Fallback: pick any available .so if the selected one is missing/invalid
+            if (chosen == null && staged != null) {
+                for (File f : staged) {
+                    if (f.isFile() && f.getName().endsWith(".so")
+                        && f.canRead() && f.canExecute()) {
+                        chosen = f;
+                        Log.i(TAG, "Fallback driver selected: " + f.getName());
+                        if (f.getName().contains("freedreno") || f.getName().contains("turnip")) {
+                            break;
                         }
                     }
                 }
             }
+
             if (chosen != null) {
                 String dirPath = internalDrivers.getAbsolutePath() + "/";
                 Os.setenv("RECOMP_TURNIP_DIR", dirPath, true);
                 Os.setenv("RECOMP_TURNIP_LIB", chosen.getName(), true);
-                Log.i(TAG, "Turnip driver carregado: " + dirPath + chosen.getName());
+
+                // Atualiza as preferências para refletir o driver realmente usado (fallback)
+                if (!chosen.getName().equals(selectedLib)) {
+                    prefs.edit()
+                        .putString(LauncherActivity.KEY_DRIVER_LIB, chosen.getName())
+                        .putString(LauncherActivity.KEY_DRIVER_LABEL, chosen.getName())
+                        .apply();
+                }
+
+                Log.i(TAG, "Turnip driver carregado e aplicado: " + dirPath + chosen.getName());
             } else {
+                Os.unsetenv("RECOMP_TURNIP_DIR");
+                Os.unsetenv("RECOMP_TURNIP_LIB");
                 Log.w(TAG, "Nenhum Turnip driver .so encontrado em " + internalDrivers.getAbsolutePath()
                     + " — usando Vulkan do sistema");
             }
+            Log.d(TAG, "=== fim prepareTurnipEnv ===");
         } catch (Throwable t) {
             Log.e(TAG, "Failed preparing Turnip driver env", t);
         }

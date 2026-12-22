@@ -1144,6 +1144,7 @@ public class LauncherActivity extends Activity {
                         .putString(KEY_DRIVER_LIB, finalLib)
                         .putString(KEY_DRIVER_LABEL, label)
                         .apply();
+                    Log.i(TAG, "Driver salvo nas preferencias: lib=" + finalLib + " label=" + label + " disabled=false");
                     runOnUiThread(() -> {
                         refreshStatus();
                         Toast.makeText(this, "Driver instalado: " + label, Toast.LENGTH_LONG).show();
