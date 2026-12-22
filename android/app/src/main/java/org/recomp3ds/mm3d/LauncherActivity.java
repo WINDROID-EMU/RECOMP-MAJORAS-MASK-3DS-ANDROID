@@ -411,6 +411,8 @@ public class LauncherActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        // Mantém a rotação baseada no sensor do aparelho (landscape) ao voltar do app em segundo plano
+        setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
         applyImmersiveFullscreen();
         refreshStatus();
         if (pendingAutoSetup && !isBusy && !hasGameData() && hasAllFilesPermission()) {
