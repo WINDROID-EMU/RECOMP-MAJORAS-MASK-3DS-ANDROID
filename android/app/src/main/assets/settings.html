@@ -222,7 +222,52 @@
       box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
       touch-action: none; user-select: none;
     }
-    .preview-stage.edit-active .vctrl { border-style: dashed; border-color: rgba(56, 189, 248, 0.85); }
+    .preview-stage.edit-active .vctrl { border-style: dashed; border-color: rgba(56, 189, 248, 0.85); cursor: grab; }
+    .preview-stage.edit-active .vctrl.dragging { border-style: solid; border-color: #ffffff; box-shadow: 0 0 14px rgba(56, 189, 248, 0.9); z-index: 10; cursor: grabbing; }
+
+    /* Editor de controles em tela cheia com fundo preto e grid de alinhamento */
+    .fs-editor {
+      position: fixed; inset: 0; z-index: 999;
+      display: none;
+      background-color: #000000;
+      background-image:
+        linear-gradient(rgba(56, 189, 248, 0.14) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(56, 189, 248, 0.14) 1px, transparent 1px),
+        linear-gradient(rgba(255, 255, 255, 0.06) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(255, 255, 255, 0.06) 1px, transparent 1px);
+      background-size: 20% 20%, 10% 10%, 5% 5%, 2.5% 2.5%;
+      background-position: 0 0, 0 0, 0 0, 0 0;
+      touch-action: none; user-select: none; overflow: hidden;
+    }
+    .fs-editor.open { display: block; }
+    .fs-editor .vctrl { border-style: dashed; border-color: rgba(56, 189, 248, 0.85); cursor: grab; }
+    .fs-editor .vctrl.dragging {
+      border-style: solid; border-color: #ffffff;
+      box-shadow: 0 0 18px rgba(56, 189, 248, 0.95);
+      z-index: 20; cursor: grabbing;
+    }
+    .fs-center-x, .fs-center-y {
+      position: absolute; pointer-events: none; background: rgba(56, 189, 248, 0.25);
+    }
+    .fs-center-x { left: 0; right: 0; top: 50%; height: 1px; }
+    .fs-center-y { top: 0; bottom: 0; left: 50%; width: 1px; }
+    .fs-guide {
+      position: absolute; pointer-events: none; display: none;
+      background: #38bdf8; box-shadow: 0 0 8px rgba(56, 189, 248, 0.9); z-index: 15;
+    }
+    .fs-guide-v { top: 0; bottom: 0; width: 1px; }
+    .fs-guide-h { left: 0; right: 0; height: 1px; }
+    .fs-toolbar {
+      position: absolute; top: 10px; left: 50%; transform: translateX(-50%);
+      z-index: 30; display: flex; align-items: center; gap: 8px;
+      padding: 6px 10px; border-radius: 6px;
+      background: rgba(10, 14, 22, 0.9); border: 1px solid rgba(56, 189, 248, 0.4);
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.7);
+    }
+    .fs-coords {
+      font-size: 10.5px; color: var(--accent); font-weight: 700;
+      min-width: 78px; text-align: center; font-variant-numeric: tabular-nums;
+    }
     .v-trigger { width: 50px; height: 24px; border-radius: 5px; }
     .v-trigger-z { width: 42px; height: 21px; border-radius: 4px; font-size: 9.5px; }
     .v-cpad { width: 54px; height: 54px; border-radius: 50%; background: radial-gradient(circle at 35% 30%, #4b5563 0%, #1f2937 70%, #111827 100%); }
@@ -343,6 +388,22 @@
             </div>
             <div class="option-control">
               <select id="select-texture-filter" class="pc-select"></select>
+            </div>
+          </div>
+
+          <div class="option-row">
+            <div class="option-meta">
+              <span class="option-name">Pacote de Texturas (HD)</span>
+              <span class="option-desc">Pasta /sdcard/MM3D/textures/ (.zip Citra ou nativo).</span>
+            </div>
+            <div class="option-control">
+              <div class="driver-bar">
+                <select id="select-texpack" class="pc-select"></select>
+                <div class="driver-actions">
+                  <button id="btn-load-texpack" type="button" class="pc-btn pc-btn-accent">Carregar .ZIP</button>
+                  <button id="btn-reset-texpack" type="button" class="pc-btn">Desligar</button>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -568,6 +629,20 @@
     <span id="toast-message">Configurações salvas</span>
   </div>
 
+  <!-- Editor de controles em tela cheia -->
+  <div id="fs-controls-editor" class="fs-editor" aria-hidden="true">
+    <div class="fs-center-x"></div>
+    <div class="fs-center-y"></div>
+    <div id="fs-guide-v" class="fs-guide fs-guide-v"></div>
+    <div id="fs-guide-h" class="fs-guide fs-guide-h"></div>
+    <div class="fs-toolbar">
+      <button id="fs-btn-snap" type="button" class="pc-btn pc-btn-accent">Grid: ON</button>
+      <span id="fs-coords" class="fs-coords">Arraste</span>
+      <button id="fs-btn-reset" type="button" class="pc-btn pc-btn-danger">Resetar</button>
+      <button id="fs-btn-done" type="button" class="pc-btn pc-btn-accent">Concluir</button>
+    </div>
+  </div>
+
   <script>
     const AVAILABLE_RESOLUTIONS = [
       { value: "0", label: "Auto (Tela)" },
@@ -584,6 +659,7 @@
     ];
 
     const INSTALLED_DRIVERS = [];
+    const INSTALLED_TEXPACKS = [];
 
     const HUD_EDITABLE_ITEMS = [
       {
@@ -615,12 +691,13 @@
 
     const DEFAULT_STATE = {
       video: {
-        scale: "2", tex_filter: "0", msaa: "1", aniso: "1", gpu_perf: "0",
+        scale: "2", tex_filter: "0", tex_pack: "", msaa: "1", aniso: "1", gpu_perf: "0",
         fov: 100, fill_screen: true, unlock_fps: false,
         driver: "system", customDriverName: ""
       },
       controls: {
         touch_scale: 100, touch_opacity: 85, free_camera: true, camera_invert_y: false, aim_speed: 100,
+        touch_custom: false,
         positions: {
           zl: [12, 16], l: [12, 32], zr: [88, 16], r: [88, 32],
           cpad: [14, 74], dpad: [27, 46], cstick: [72, 46], abxy: [84, 74],
@@ -664,6 +741,13 @@
       };
       fill("select-resolution", AVAILABLE_RESOLUTIONS, appState.video.scale);
       fill("select-texture-filter", AVAILABLE_TEXTURE_FILTERS, appState.video.tex_filter);
+      const selPack = document.getElementById("select-texpack");
+      selPack.innerHTML = `<option value="">Desligado</option>` +
+        INSTALLED_TEXPACKS.map(p => `<option value="${p.value}">${p.label}</option>`).join("");
+      if (appState.video.tex_pack && !INSTALLED_TEXPACKS.some(p => p.value === appState.video.tex_pack)) {
+        selPack.innerHTML += `<option value="${appState.video.tex_pack}">${appState.video.tex_pack}</option>`;
+      }
+      selPack.value = appState.video.tex_pack || "";
       document.getElementById("select-msaa").value = String(appState.video.msaa);
       document.getElementById("select-aniso").value = String(appState.video.aniso);
       document.getElementById("select-gpu-perf").value = String(appState.video.gpu_perf);
@@ -697,6 +781,16 @@
     function initVideoEvents() {
       document.getElementById("select-resolution").addEventListener("change", e => appState.video.scale = e.target.value);
       document.getElementById("select-texture-filter").addEventListener("change", e => appState.video.tex_filter = e.target.value);
+      document.getElementById("select-texpack").addEventListener("change", e => appState.video.tex_pack = e.target.value);
+      document.getElementById("btn-load-texpack").addEventListener("click", () => {
+        if (window.AndroidBridge?.pickTexPack) window.AndroidBridge.pickTexPack();
+        else showToast("Seletor de pacote disponível no app");
+      });
+      document.getElementById("btn-reset-texpack").addEventListener("click", () => {
+        appState.video.tex_pack = "";
+        renderVideoOptions();
+        showToast("Pacote de texturas desligado");
+      });
       document.getElementById("select-msaa").addEventListener("change", e => appState.video.msaa = e.target.value);
       document.getElementById("select-aniso").addEventListener("change", e => appState.video.aniso = e.target.value);
       document.getElementById("select-gpu-perf").addEventListener("change", e => appState.video.gpu_perf = e.target.value);
@@ -753,6 +847,7 @@
       defs.forEach(d => {
         const el = document.createElement("div");
         el.className = `vctrl ${d.cls}`;
+        el.dataset.ctrlId = d.id;
         el.innerHTML = d.html;
         const [px, py] = pos[d.id] || [50, 50];
         el.style.left = `${px}%`;
@@ -765,14 +860,162 @@
       const btnEdit = document.getElementById("btn-toggle-edit-controls");
       const stage = document.getElementById("controls-stage");
       const hint = document.getElementById("edit-mode-hint");
-      btnEdit.addEventListener("click", () => {
-        editControlsMode = !editControlsMode;
-        stage.classList.toggle("edit-active", editControlsMode);
-        btnEdit.textContent = editControlsMode ? "Concluir" : "Editar Posições";
-        hint.textContent = editControlsMode ? "Editando" : "Travado";
+      const subHint = document.getElementById("stage-sub-hint");
+      const fsEditor = document.getElementById("fs-controls-editor");
+      const fsGuideV = document.getElementById("fs-guide-v");
+      const fsGuideH = document.getElementById("fs-guide-h");
+      const fsCoords = document.getElementById("fs-coords");
+      const fsBtnSnap = document.getElementById("fs-btn-snap");
+      const fsBtnReset = document.getElementById("fs-btn-reset");
+      const fsBtnDone = document.getElementById("fs-btn-done");
+
+      let snapEnabled = true;
+      let activeDrag = null;
+      const GRID_X = 2.5;
+      const GRID_Y = 5.0;
+      const ALIGN_TOL = 1.6;
+
+      const ctrlDefs = [
+        { id: "zl", cls: "v-trigger-z", html: "ZL" },
+        { id: "l", cls: "v-trigger", html: "L" },
+        { id: "zr", cls: "v-trigger-z", html: "ZR" },
+        { id: "r", cls: "v-trigger", html: "R" },
+        { id: "cpad", cls: "v-cpad", html: "" },
+        { id: "dpad", cls: "v-dpad", html: "+" },
+        { id: "cstick", cls: "v-cstick", html: "C" },
+        { id: "abxy", cls: "v-abxy-group", html: `<span class="dot dot-x">X</span><span class="dot dot-y">Y</span><span class="dot dot-a">A</span><span class="dot dot-b">B</span>` },
+        { id: "swap", cls: "v-sys", html: "SWAP" },
+        { id: "menu", cls: "v-sys", html: "MENU" }
+      ];
+
+      function renderFullscreenControls() {
+        fsEditor.querySelectorAll(".vctrl").forEach(el => el.remove());
+        // Usa escala levemente maior no modo tela cheia para corresponder melhor ao jogo
+        const realScale = (appState.controls.touch_scale / 100) * 1.15;
+        fsEditor.style.setProperty("--vctrl-scale", realScale.toFixed(2));
+        fsEditor.style.setProperty("--vctrl-opacity", (appState.controls.touch_opacity / 100).toFixed(2));
+        const pos = appState.controls.positions || DEFAULT_STATE.controls.positions;
+        ctrlDefs.forEach(d => {
+          const el = document.createElement("div");
+          el.className = `vctrl ${d.cls}`;
+          el.dataset.ctrlId = d.id;
+          el.innerHTML = d.html;
+          const [px, py] = pos[d.id] || [50, 50];
+          el.style.left = `${px}%`;
+          el.style.top = `${py}%`;
+          fsEditor.appendChild(el);
+        });
+      }
+
+      function openFullscreenEditor() {
+        editControlsMode = true;
+        renderFullscreenControls();
+        fsEditor.classList.add("open");
+        fsEditor.setAttribute("aria-hidden", "false");
+        fsCoords.textContent = "Arraste";
+        fsGuideV.style.display = "none";
+        fsGuideH.style.display = "none";
+        hint.textContent = "Editando";
+      }
+
+      function closeFullscreenEditor(saveNow) {
+        editControlsMode = false;
+        activeDrag = null;
+        fsGuideV.style.display = "none";
+        fsGuideH.style.display = "none";
+        fsEditor.classList.remove("open");
+        fsEditor.setAttribute("aria-hidden", "true");
+        renderControlsStage();
+        hint.textContent = "Travado";
+        if (subHint) subHint.textContent = "Toque em Editar Posições para abrir o editor em tela cheia";
+        if (saveNow && window.AndroidBridge?.saveSettings) {
+          window.AndroidBridge.saveSettings(JSON.stringify(appState));
+          showToast("Layout de controles salvo");
+        }
+      }
+
+      fsEditor.addEventListener("pointerdown", e => {
+        const el = e.target.closest(".vctrl");
+        if (!el || !fsEditor.contains(el)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const id = el.dataset.ctrlId;
+        const rect = fsEditor.getBoundingClientRect();
+        activeDrag = { el, id, rect, pointerId: e.pointerId };
+        el.classList.add("dragging");
+        try { el.setPointerCapture(e.pointerId); } catch (_) {}
       });
+
+      fsEditor.addEventListener("pointermove", e => {
+        if (!activeDrag || e.pointerId !== activeDrag.pointerId) return;
+        e.preventDefault();
+        const r = activeDrag.rect;
+        let nx = Math.max(2.5, Math.min(97.5, ((e.clientX - r.left) / r.width) * 100));
+        let ny = Math.max(5.0, Math.min(95.0, ((e.clientY - r.top) / r.height) * 100));
+
+        let showGuideV = false, showGuideH = false;
+        const pos = appState.controls.positions || DEFAULT_STATE.controls.positions;
+
+        if (snapEnabled) {
+          nx = Math.round(nx / GRID_X) * GRID_X;
+          ny = Math.round(ny / GRID_Y) * GRID_Y;
+          showGuideV = true;
+          showGuideH = true;
+        }
+        // Alinhamento magnético com outros botões (segura na mesma linha/coluna)
+        for (const key in pos) {
+          if (key === activeDrag.id) continue;
+          const [ox, oy] = pos[key];
+          if (Math.abs(nx - ox) <= ALIGN_TOL) { nx = ox; showGuideV = true; }
+          if (Math.abs(ny - oy) <= ALIGN_TOL) { ny = oy; showGuideH = true; }
+        }
+        if (Math.abs(nx - 50) <= ALIGN_TOL) { nx = 50; showGuideV = true; }
+        if (Math.abs(ny - 50) <= ALIGN_TOL) { ny = 50; showGuideH = true; }
+
+        nx = Math.max(2.5, Math.min(97.5, Number(nx.toFixed(1))));
+        ny = Math.max(5.0, Math.min(95.0, Number(ny.toFixed(1))));
+
+        activeDrag.el.style.left = `${nx}%`;
+        activeDrag.el.style.top = `${ny}%`;
+        if (showGuideV) { fsGuideV.style.left = `${nx}%`; fsGuideV.style.display = "block"; }
+        else fsGuideV.style.display = "none";
+        if (showGuideH) { fsGuideH.style.top = `${ny}%`; fsGuideH.style.display = "block"; }
+        else fsGuideH.style.display = "none";
+        fsCoords.textContent = `${nx}% , ${ny}%`;
+
+        if (!appState.controls.positions) appState.controls.positions = structuredClone(DEFAULT_STATE.controls.positions);
+        appState.controls.positions[activeDrag.id] = [nx, ny];
+        appState.controls.touch_custom = true;
+      });
+
+      const endDrag = e => {
+        if (!activeDrag || (e.pointerId !== undefined && e.pointerId !== activeDrag.pointerId)) return;
+        activeDrag.el.classList.remove("dragging");
+        try { activeDrag.el.releasePointerCapture(activeDrag.pointerId); } catch (_) {}
+        fsGuideV.style.display = "none";
+        fsGuideH.style.display = "none";
+        activeDrag = null;
+      };
+      fsEditor.addEventListener("pointerup", endDrag);
+      fsEditor.addEventListener("pointercancel", endDrag);
+
+      fsBtnSnap.addEventListener("click", () => {
+        snapEnabled = !snapEnabled;
+        fsBtnSnap.textContent = snapEnabled ? "Grid: ON" : "Grid: OFF";
+        fsBtnSnap.classList.toggle("pc-btn-accent", snapEnabled);
+      });
+      fsBtnReset.addEventListener("click", () => {
+        appState.controls = structuredClone(DEFAULT_STATE.controls);
+        appState.controls.touch_custom = false;
+        renderFullscreenControls();
+        fsCoords.textContent = "Resetado";
+      });
+      fsBtnDone.addEventListener("click", () => closeFullscreenEditor(true));
+
+      btnEdit.addEventListener("click", () => openFullscreenEditor());
       document.getElementById("btn-reset-controls").addEventListener("click", () => {
         appState.controls = structuredClone(DEFAULT_STATE.controls);
+        appState.controls.touch_custom = false;
         renderControlsStage();
         showToast("Layout de controles restaurado");
       });
@@ -833,11 +1076,23 @@
         if (Array.isArray(d.drivers)) {
           INSTALLED_DRIVERS.splice(0, INSTALLED_DRIVERS.length, ...d.drivers);
         }
+        if (Array.isArray(d.texPacks)) {
+          INSTALLED_TEXPACKS.splice(0, INSTALLED_TEXPACKS.length, ...d.texPacks);
+        }
         if (d.video) Object.assign(appState.video, d.video);
         if (d.controls) Object.assign(appState.controls, d.controls);
         if (d.hud) Object.assign(appState.hud, d.hud);
       } catch (e) { console.warn(e); }
     }
+
+    window.onTexPackUpdated = function (packName) {
+      if (packName && !INSTALLED_TEXPACKS.some(p => p.value === packName)) {
+        INSTALLED_TEXPACKS.push({ value: packName, label: packName });
+      }
+      appState.video.tex_pack = packName || "";
+      renderVideoOptions();
+      showToast(packName ? `Pacote: ${packName}` : "Pacote desligado");
+    };
 
     window.onDriverUpdated = function (driverId, driverLabel) {
       appState.video.driver = driverId || "system";

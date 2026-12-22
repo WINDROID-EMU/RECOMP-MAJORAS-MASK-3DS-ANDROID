@@ -64,6 +64,7 @@ bool turnip_load_vulkan(const char *driver_dir, const char *driver_lib_name, con
 #include "gpu/fsgen.h"
 #include "gpu/hwshared.h"
 #include "gpu/pica.h"
+#include "gpu/texpack.h"
 #include "gpu/vk_shaders.h"
 #include "gpu/vk_texfilter.h"
 #include "gpu/vsblob.h"
@@ -1313,6 +1314,30 @@ const Img *get_texture(const TexEntry *e, const TexUnitState *up = nullptr, u32 
                 ++it;
             }
         if (tf_bytes + bytes > kTfBudget) f = 0;
+    }
+    if (texpack::active()) {
+        texpack::Image rep;
+        const u8 *raw = texpack::has_citra() ? pptr(e->addr) : nullptr;
+        if (texpack::load_replacement(e->hash, raw, e->size, rep)) {
+            ImgP t = make_img(rep.w, rep.h, VK_FORMAT_R8G8B8A8_UNORM, 1, kTexUsage);
+            const size_t nbytes = (size_t)rep.w * rep.h * 4;
+            const Slice sb = arena(nbytes);
+            memcpy(sb.p, rep.rgba.data(), nbytes);
+            const VkBufferImageCopy cp = buf_copy(sb.off, rep.w, rep.h, VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 0);
+            VkCommandBuffer cb = rec();
+            barrier(cb);
+            vkCmdCopyBufferToImage(cb, sb.buf->b, t->img, VK_IMAGE_LAYOUT_GENERAL, 1, &cp);
+            m.tex = t;
+            m.ul = 0;
+            m.hash = e->hash;
+            m.req = want;
+            if (ul) *ul = 0;
+            if (log_timing) {
+                st_uploads++;
+                st_upload_ms += now_ms() - t0;
+            }
+            return m.tex.get();
+        }
     }
     if (f && tf_ok) {
         ImgP t = make_img(w * f, h * f, VK_FORMAT_R8G8B8A8_UNORM, nl + u, kUpscaledUsage);
@@ -2651,6 +2676,14 @@ void vk_flush(const RTConfig &rt, const MBatch &mb) {
     }
     const double t0 = g_stats ? now_ms() : 0;
     flushes++;
+    static u32 seen_texpack_gen = 0;
+    if (const u32 tg = texpack::generation(); tg != seen_texpack_gen) {
+        drain_all();
+        tex_cache.clear();
+        tf_bytes = 0;
+        seen_texpack_gen = tg;
+        LOG("gpu vulkan: texture cache cleared for texpack reload (gen=%u)\n", tg);
+    }
     if (const u32 ws = want_scale.load(); ws && ws != S) apply_scale(ws);
     if (const int wf = want_filter.load(); wf != tf_mode) {
         LOG("gpu vulkan: texture filter %s -> %s\n", vk_texture_filter_name(tf_mode), vk_texture_filter_name(wf));

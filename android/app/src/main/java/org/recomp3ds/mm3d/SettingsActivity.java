@@ -35,6 +35,7 @@ import java.util.zip.ZipInputStream;
 
 public class SettingsActivity extends Activity {
     private static final int REQ_PICK_DRIVER = 2001;
+    private static final int REQ_PICK_TEXPACK = 2002;
     private static final String TITLE_ID = "0004000000125600";
 
     private WebView webView;
@@ -60,6 +61,14 @@ public class SettingsActivity extends Activity {
         File dir = new File(base, TITLE_ID);
         if (!dir.exists()) dir.mkdirs();
         return new File(dir, "settings.ini");
+    }
+
+    private File texturesDir() {
+        File sdMm3d = new File(android.os.Environment.getExternalStorageDirectory(), "MM3D");
+        File base = (sdMm3d.isDirectory() || sdMm3d.mkdirs()) && sdMm3d.canWrite() ? sdMm3d : getFilesDir();
+        File d = new File(base, "textures");
+        if (!d.exists()) d.mkdirs();
+        return d;
     }
 
     private File driversDir() {
@@ -106,6 +115,22 @@ public class SettingsActivity extends Activity {
         return "1".equals(s) || "true".equalsIgnoreCase(s);
     }
 
+    private static void autoPutPos(JSONObject pos, String key, int[] pair) throws Exception {
+        if (pair[0] > 0 || pair[1] > 0) {
+            pos.put(key, new JSONArray()
+                .put(Math.round(pair[0]) / 10.0)
+                .put(Math.round(pair[1]) / 10.0));
+        }
+    }
+
+    private static void savePosPair(Map<String, String> kv, JSONObject pos, String key, int idx) {
+        JSONArray arr = pos.optJSONArray(key);
+        if (arr == null || arr.length() < 2) return;
+        int x = Math.max(0, Math.min(1000, (int) Math.round(arr.optDouble(0, 50) * 10.0)));
+        int y = Math.max(0, Math.min(1000, (int) Math.round(arr.optDouble(1, 50) * 10.0)));
+        kv.put("touch_pos_" + idx, x + "," + y);
+    }
+
     private class Bridge {
         @JavascriptInterface
         public String getInitialState() {
@@ -116,6 +141,7 @@ public class SettingsActivity extends Activity {
                 JSONObject video = new JSONObject();
                 video.put("scale", kv.getOrDefault("scale", "2"));
                 video.put("tex_filter", kv.getOrDefault("tex_filter", "0"));
+                video.put("tex_pack", kv.getOrDefault("tex_pack", ""));
                 video.put("msaa", kv.getOrDefault("msaa", "1"));
                 video.put("aniso", kv.getOrDefault("aniso", "1"));
                 video.put("gpu_perf", kv.getOrDefault("gpu_perf", "0"));
@@ -141,6 +167,35 @@ public class SettingsActivity extends Activity {
                 controls.put("free_camera", parseBool(kv.get("free_camera"), true));
                 controls.put("camera_invert_y", parseBool(kv.get("camera_invert_y"), false));
                 controls.put("aim_speed", parseInt(kv.get("aim_speed"), 100));
+                boolean touchCustom = parseBool(kv.get("touch_custom"), false);
+                controls.put("touch_custom", touchCustom);
+                if (touchCustom) {
+                    JSONObject pos = new JSONObject();
+                    int[][] tp = new int[13][2];
+                    for (int i = 0; i < 13; i++) {
+                        String raw = kv.get("touch_pos_" + i);
+                        if (raw != null) {
+                            String[] parts = raw.split(",");
+                            if (parts.length == 2) {
+                                tp[i][0] = parseInt(parts[0].trim(), 0);
+                                tp[i][1] = parseInt(parts[1].trim(), 0);
+                            }
+                        }
+                    }
+                    autoPutPos(pos, "l", tp[4]);
+                    autoPutPos(pos, "zl", tp[5]);
+                    autoPutPos(pos, "r", tp[6]);
+                    autoPutPos(pos, "zr", tp[7]);
+                    autoPutPos(pos, "cpad", tp[10]);
+                    autoPutPos(pos, "cstick", tp[11]);
+                    autoPutPos(pos, "dpad", tp[12]);
+                    if (tp[0][0] > 0 || tp[1][0] > 0 || tp[2][0] > 0 || tp[3][0] > 0) {
+                        double cx = (tp[0][0] + tp[1][0] + tp[2][0] + tp[3][0]) / 40.0;
+                        double cy = (tp[0][1] + tp[1][1] + tp[2][1] + tp[3][1]) / 40.0;
+                        pos.put("abxy", new JSONArray().put(Math.round(cx * 10.0) / 10.0).put(Math.round(cy * 10.0) / 10.0));
+                    }
+                    controls.put("positions", pos);
+                }
                 root.put("controls", controls);
 
                 JSONObject hud = new JSONObject();
@@ -168,6 +223,20 @@ public class SettingsActivity extends Activity {
                     }
                 }
                 root.put("drivers", drivers);
+
+                JSONArray texPacks = new JSONArray();
+                File[] tpFiles = texturesDir().listFiles();
+                if (tpFiles != null) {
+                    for (File tp : tpFiles) {
+                        if (tp.isDirectory()) {
+                            JSONObject p = new JSONObject();
+                            p.put("value", tp.getName());
+                            p.put("label", tp.getName());
+                            texPacks.put(p);
+                        }
+                    }
+                }
+                root.put("texPacks", texPacks);
                 return root.toString();
             } catch (Exception e) {
                 return "{}";
@@ -184,6 +253,7 @@ public class SettingsActivity extends Activity {
                     JSONObject v = root.getJSONObject("video");
                     kv.put("scale", String.valueOf(v.optInt("scale", 2)));
                     kv.put("tex_filter", String.valueOf(v.optInt("tex_filter", 0)));
+                    kv.put("tex_pack", v.optString("tex_pack", ""));
                     kv.put("msaa", String.valueOf(v.optInt("msaa", 1)));
                     kv.put("aniso", String.valueOf(v.optInt("aniso", 1)));
                     kv.put("gpu_perf", String.valueOf(v.optInt("gpu_perf", 0)));
@@ -215,6 +285,32 @@ public class SettingsActivity extends Activity {
                     kv.put("free_camera", c.optBoolean("free_camera", true) ? "1" : "0");
                     kv.put("camera_invert_y", c.optBoolean("camera_invert_y", false) ? "1" : "0");
                     kv.put("aim_speed", String.valueOf(c.optInt("aim_speed", 100)));
+                    boolean touchCustom = c.optBoolean("touch_custom", false);
+                    if (touchCustom && c.has("positions")) {
+                        JSONObject pos = c.getJSONObject("positions");
+                        kv.put("touch_custom", "1");
+                        savePosPair(kv, pos, "l", 4);
+                        savePosPair(kv, pos, "zl", 5);
+                        savePosPair(kv, pos, "r", 6);
+                        savePosPair(kv, pos, "zr", 7);
+                        savePosPair(kv, pos, "cpad", 10);
+                        savePosPair(kv, pos, "cstick", 11);
+                        savePosPair(kv, pos, "dpad", 12);
+                        if (pos.has("abxy")) {
+                            JSONArray arr = pos.getJSONArray("abxy");
+                            int ncx = (int) Math.round(arr.optDouble(0, 88) * 10.0);
+                            int ncy = (int) Math.round(arr.optDouble(1, 68) * 10.0);
+                            // Preserve diamond offsets around center (A bottom, B right, X top, Y left)
+                            int[][] defOff = { {0, 160}, {65, 0}, {0, -160}, {-65, 0} };
+                            for (int i = 0; i < 4; i++) {
+                                int px = Math.max(0, Math.min(1000, ncx + defOff[i][0]));
+                                int py = Math.max(0, Math.min(1000, ncy + defOff[i][1]));
+                                kv.put("touch_pos_" + i, px + "," + py);
+                            }
+                        }
+                    } else if (c.has("touch_custom") && !touchCustom) {
+                        kv.put("touch_custom", "0");
+                    }
                 }
 
                 if (root.has("hud")) {
@@ -234,6 +330,16 @@ public class SettingsActivity extends Activity {
             } catch (Exception e) {
                 runOnUiThread(() -> Toast.makeText(SettingsActivity.this, "Erro ao salvar", Toast.LENGTH_SHORT).show());
             }
+        }
+
+        @JavascriptInterface
+        public void pickTexPack() {
+            runOnUiThread(() -> {
+                Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                i.addCategory(Intent.CATEGORY_OPENABLE);
+                i.setType("*/*");
+                startActivityForResult(i, REQ_PICK_TEXPACK);
+            });
         }
 
         @JavascriptInterface
@@ -307,7 +413,63 @@ public class SettingsActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode != REQ_PICK_DRIVER || resultCode != RESULT_OK || data == null || data.getData() == null) return;
+        if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
+        if (requestCode == REQ_PICK_TEXPACK) {
+            final Uri uri = data.getData();
+            final String name = queryName(uri);
+            if (!name.toLowerCase().endsWith(".zip")) {
+                Toast.makeText(this, "Selecione um arquivo .zip do pacote de texturas", Toast.LENGTH_LONG).show();
+                return;
+            }
+            String baseName = name.substring(0, name.length() - 4).trim();
+            if (baseName.isEmpty()) baseName = "custom_pack";
+            final String packName = baseName;
+            final File dstRoot = new File(texturesDir(), packName);
+            Toast.makeText(this, "Extraindo pacote de texturas...", Toast.LENGTH_SHORT).show();
+            new Thread(() -> {
+                int pngCount = 0;
+                try (InputStream in = getContentResolver().openInputStream(uri)) {
+                    if (in == null) return;
+                    if (!dstRoot.exists()) dstRoot.mkdirs();
+                    try (ZipInputStream zis = new ZipInputStream(in)) {
+                        ZipEntry e;
+                        byte[] buf = new byte[64 * 1024];
+                        while ((e = zis.getNextEntry()) != null) {
+                            if (e.isDirectory()) continue;
+                            String entryName = e.getName().replace('\\', '/');
+                            if (entryName.contains("..")) continue;
+                            if (!entryName.toLowerCase().endsWith(".png")) continue;
+                            File outFile = new File(dstRoot, entryName);
+                            File parent = outFile.getParentFile();
+                            if (parent != null && !parent.exists()) parent.mkdirs();
+                            try (OutputStream out = new FileOutputStream(outFile)) {
+                                int n;
+                                while ((n = zis.read(buf)) > 0) out.write(buf, 0, n);
+                            }
+                            pngCount++;
+                        }
+                    }
+                } catch (Exception ex) {
+                    runOnUiThread(() -> Toast.makeText(this, "Erro ao extrair pacote", Toast.LENGTH_LONG).show());
+                    return;
+                }
+                final int count = pngCount;
+                if (count > 0) {
+                    Map<String, String> kv = readIni();
+                    kv.put("tex_pack", packName);
+                    writeIni(kv);
+                    final String safe = packName.replace("'", "");
+                    runOnUiThread(() -> {
+                        webView.evaluateJavascript("window.onTexPackUpdated('" + safe + "');", null);
+                        Toast.makeText(this, "Pacote carregado (" + count + " PNGs)", Toast.LENGTH_LONG).show();
+                    });
+                } else {
+                    runOnUiThread(() -> Toast.makeText(this, "Nenhum .png encontrado no .zip", Toast.LENGTH_LONG).show());
+                }
+            }).start();
+            return;
+        }
+        if (requestCode != REQ_PICK_DRIVER) return;
         Uri uri = data.getData();
         String name = queryName(uri);
         File dstDir = driversDir();

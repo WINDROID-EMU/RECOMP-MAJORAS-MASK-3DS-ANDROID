@@ -24,6 +24,7 @@
 #include "freecam.h"
 #include "audio_iface.h"
 #include "gpu_iface.h"
+#include "gpu/texpack.h"
 #include "kernel.h"
 #include "loader.h"
 #include "hud.h"
@@ -361,6 +362,7 @@ void frontend_init() {
     if (gpu::scale()) scale_mode = gpu::scale_is_auto() ? 0 : gpu::scale();
     if (scale_mode == 0 && g_settings.scale) frontend_set_scale_mode(g_settings.scale);
     if (g_settings.tex_filter && !getenv("GPU_TEX_FILTER")) gpu::set_texture_filter(g_settings.tex_filter);
+    if (!g_settings.tex_pack.empty()) texpack::reload(g_save_base + "/textures", g_settings.tex_pack);
     audio::set_volume(g_settings.volume / 100.0f);
     menu::init(window, renderer);
     touch::init(window, renderer);
@@ -2041,6 +2043,7 @@ void frontend_run() {
             if (g_settings.scale) frontend_set_scale_mode(g_settings.scale);
             else if (scale_mode >= 0) scale_mode = 0;
             gpu::set_texture_filter(g_settings.tex_filter);
+            texpack::reload(g_save_base + "/textures", g_settings.tex_pack);
             audio::set_volume(g_settings.volume / 100.0f);
             LOG("frontend: reloaded settings.ini (scale=%d tex_filter=%d volume=%d)\n",
                 g_settings.scale, g_settings.tex_filter, g_settings.volume);

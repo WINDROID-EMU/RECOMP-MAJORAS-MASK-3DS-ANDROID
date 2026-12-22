@@ -63,6 +63,8 @@ void settings_load() {
     num("auto_focus", s.auto_focus);
     num("hud", s.hud);
     num("tex_filter", s.tex_filter);
+    if (auto it = kv.find("tex_pack"); it != kv.end()) s.tex_pack = it->second;
+    else s.tex_pack.clear();
     num("item_stacks", s.stack_items);  // (a new key: on by default, whatever "stack_items" said)
     num("free_camera", s.free_camera);
     num("camera_invert_y", s.camera_invert_y);
@@ -119,7 +121,7 @@ void settings_save() {
       << "\nforgive_unsaved=" << s.forgive_unsaved
       << "\npip=" << s.pip << "\nfill_screen=" << s.fill_screen << "\npip_corner=" << s.pip_corner << "\npip_x=" << s.pip_x << "\npip_y=" << s.pip_y
       << "\npip_size=" << s.pip_size << "\nauto_focus=" << s.auto_focus << "\nhud=" << s.hud
-      << "\ntex_filter=" << s.tex_filter << "\nitem_stacks=" << s.stack_items << "\naim_speed=" << s.aim_speed
+      << "\ntex_filter=" << s.tex_filter << "\ntex_pack=" << s.tex_pack << "\nitem_stacks=" << s.stack_items << "\naim_speed=" << s.aim_speed
       << "\nfree_camera=" << s.free_camera << "\ncamera_invert_y=" << s.camera_invert_y << "\nfov=" << s.fov
       << "\ntouch_scale=" << s.touch_scale << "\ntouch_opacity=" << s.touch_opacity
       << "\ntouch_custom=" << s.touch_custom;
