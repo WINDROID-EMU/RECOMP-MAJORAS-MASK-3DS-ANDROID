@@ -14,6 +14,7 @@
 
 #define XXH_INLINE_ALL
 #include "xxhash/xxhash.h"
+#include "gpu/cityhash.h"
 
 namespace fs = std::filesystem;
 
@@ -27,6 +28,7 @@ std::unordered_map<u64, std::string> g_citra_map;
 std::atomic<u32> g_gen{0};
 std::atomic<bool> g_active{false};
 std::atomic<bool> g_has_citra{false};
+std::atomic<bool> g_flip_y{false};
 
 bool parse_hex16(const char *s, u64 &out) {
     u64 v = 0;
@@ -61,7 +63,7 @@ bool parse_citra_stem(const std::string &stem, u64 &hash_out) {
     return parse_hex16(stem.c_str() + us + 1, hash_out);
 }
 
-bool decode_png_file(const std::string &path, Image &out) {
+bool decode_png_file(const std::string &path, bool flip_y, Image &out) {
     FILE *f = fopen(path.c_str(), "rb");
     if (!f) return false;
     fseek(f, 0, SEEK_END);
@@ -85,9 +87,47 @@ bool decode_png_file(const std::string &path, Image &out) {
     out.w = (u32)w;
     out.h = (u32)h;
     out.rgba.resize((size_t)w * (size_t)h);
-    memcpy(out.rgba.data(), px, (size_t)w * (size_t)h * 4);
+    if (flip_y) {
+        const size_t row_bytes = (size_t)w * 4;
+        for (int y = 0; y < h; y++) {
+            memcpy(out.rgba.data() + (size_t)(h - 1 - y) * (size_t)w,
+                   px + (size_t)y * row_bytes, row_bytes);
+        }
+    } else {
+        memcpy(out.rgba.data(), px, (size_t)w * (size_t)h * 4);
+    }
     stbi_image_free(px);
     return true;
+}
+
+bool parse_json_bool(const std::string &text, const char *key, bool def_val) {
+    const size_t pos = text.find(key);
+    if (pos == std::string::npos) return def_val;
+    const size_t colon = text.find(':', pos);
+    if (colon == std::string::npos) return def_val;
+    size_t i = colon + 1;
+    while (i < text.size() && std::isspace((unsigned char)text[i])) i++;
+    if (text.compare(i, 4, "true") == 0) return true;
+    if (text.compare(i, 5, "false") == 0) return false;
+    return def_val;
+}
+
+bool load_pack_json_flip_y(const fs::path &root) {
+    const fs::path jp = root / "pack.json";
+    FILE *f = fopen(jp.string().c_str(), "rb");
+    if (!f) return false;
+    fseek(f, 0, SEEK_END);
+    const long sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (sz <= 0 || sz > 1024 * 1024) {
+        fclose(f);
+        return false;
+    }
+    std::string text((size_t)sz, '\0');
+    const size_t got = fread(text.data(), 1, (size_t)sz, f);
+    fclose(f);
+    if (got != (size_t)sz) return false;
+    return parse_json_bool(text, "\"flip_png_files\"", false);
 }
 
 }  // namespace
@@ -96,11 +136,13 @@ void reload(const std::string &base_dir, const std::string &pack_name) {
     std::unordered_map<u64, std::string> native_map;
     std::unordered_map<u64, std::string> citra_map;
     std::string active_name;
+    bool flip_y = false;
 
     if (!pack_name.empty()) {
         const fs::path root = fs::path(base_dir) / pack_name;
         std::error_code ec;
         if (fs::is_directory(root, ec)) {
+            flip_y = load_pack_json_flip_y(root);
             for (auto it = fs::recursive_directory_iterator(root, fs::directory_options::skip_permission_denied, ec);
                  it != fs::recursive_directory_iterator(); it.increment(ec)) {
                 if (ec) {
@@ -126,15 +168,16 @@ void reload(const std::string &base_dir, const std::string &pack_name) {
     {
         std::lock_guard<std::mutex> lk(g_mtx);
         const bool changed = active_name != g_name || native_map.size() != g_native_map.size() ||
-                             citra_map.size() != g_citra_map.size();
+                             citra_map.size() != g_citra_map.size() || flip_y != g_flip_y.load(std::memory_order_relaxed);
         g_name = active_name;
         g_native_map.swap(native_map);
         g_citra_map.swap(citra_map);
+        g_flip_y.store(flip_y, std::memory_order_relaxed);
         g_has_citra.store(!g_citra_map.empty(), std::memory_order_relaxed);
         g_active.store(!g_native_map.empty() || !g_citra_map.empty(), std::memory_order_relaxed);
         if (changed) g_gen.fetch_add(1, std::memory_order_relaxed);
-        LOG("texpack: '%s' -> %zu native, %zu citra textures\n",
-            g_name.empty() ? "(off)" : g_name.c_str(), g_native_map.size(), g_citra_map.size());
+        LOG("texpack: '%s' -> %zu native, %zu citra textures (flip_y=%d)\n",
+            g_name.empty() ? "(off)" : g_name.c_str(), g_native_map.size(), g_citra_map.size(), flip_y ? 1 : 0);
     }
 }
 
@@ -149,15 +192,28 @@ bool has_citra() { return g_has_citra.load(std::memory_order_relaxed); }
 
 bool load_replacement(u64 e_hash, const u8 *raw, u32 raw_size, u32 mip0_size, Image &out) {
     if (!active()) return false;
-    static std::atomic<u32> g_hits{0};
     std::string path;
+    bool flip_y = false;
     {
         std::lock_guard<std::mutex> lk(g_mtx);
+        flip_y = g_flip_y.load(std::memory_order_relaxed);
         auto it = g_native_map.find(e_hash);
         if (it != g_native_map.end()) {
             path = it->second;
         } else if (!g_citra_map.empty() && raw) {
+            // Citra "use_new_hash": true uses CityHash64 over mip0 raw bytes
             if (mip0_size > 0) {
+                const u64 ch0 = cityhash::hash64(raw, mip0_size);
+                auto cit = g_citra_map.find(ch0);
+                if (cit != g_citra_map.end()) path = cit->second;
+            }
+            if (path.empty() && raw_size > 0 && raw_size != mip0_size) {
+                const u64 ch = cityhash::hash64(raw, raw_size);
+                auto cit = g_citra_map.find(ch);
+                if (cit != g_citra_map.end()) path = cit->second;
+            }
+            // Fallback: XXH64 (used by some Azahar/modern packs)
+            if (path.empty() && mip0_size > 0) {
                 const u64 xh0 = XXH64(raw, mip0_size, 0);
                 auto cit = g_citra_map.find(xh0);
                 if (cit != g_citra_map.end()) path = cit->second;
@@ -170,16 +226,7 @@ bool load_replacement(u64 e_hash, const u8 *raw, u32 raw_size, u32 mip0_size, Im
         }
     }
     if (path.empty()) return false;
-    const bool ok = decode_png_file(path, out);
-    if (ok) {
-        const u32 n = g_hits.fetch_add(1, std::memory_order_relaxed) + 1;
-        if (n == 1 || n % 25 == 0) {
-            const size_t slash = path.find_last_of('/');
-            const char *base = slash == std::string::npos ? path.c_str() : path.c_str() + slash + 1;
-            LOG("texpack: replaced #%u (%ux%u) %s\n", n, out.w, out.h, base);
-        }
-    }
-    return ok;
+    return decode_png_file(path, flip_y, out);
 }
 
 }  // namespace texpack

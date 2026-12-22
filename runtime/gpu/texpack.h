@@ -26,7 +26,7 @@ u32 generation();
 bool active();
 bool has_citra();
 
-// Attempts to load a replacement PNG for a texture identified by e_hash (native) or raw bytes (Citra XXH64).
+// Attempts to load a replacement PNG for a texture identified by e_hash (native) or raw bytes (Citra CityHash64/XXH64).
 // Returns true and fills `out` if a replacement exists and decoded cleanly.
 bool load_replacement(u64 e_hash, const u8 *raw, u32 raw_size, u32 mip0_size, Image &out);
 

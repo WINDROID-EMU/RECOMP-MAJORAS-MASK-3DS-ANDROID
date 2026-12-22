@@ -58,9 +58,9 @@ public class LauncherActivity extends Activity {
     public static final String KEY_DRIVER_DISABLED = "turnip_driver_disabled";
     public static final String KEY_DRIVER_LABEL = "turnip_driver_label";
     public static final String KEY_ROM_URL = "rom_download_url";
-    // Link direto de download (.7z com os dados do jogo) - MediaFire
+    // Link direto de download (.7z com os dados do jogo) - GitHub Releases
     public static final String DEFAULT_ROM_URL =
-        "https://download1591.mediafire.com/lqiqpp5hngoghUfe6tTU_MXUne34bu9tr_jYDIV6F5bW8PSY47vKrku36VMNw9hye33NVdpIhGkcflluq6CWGooi568CJ-vREXOe8c1-IDRnlzSod-F1CGEavZ99RBpUhFele1xPuG_EODK4ch2e1RxUkSdSor6kaw5z4uzJMHXSxus/2hx4t2706r7vp94/MM3D.7z";
+        "https://github.com/WINDROID-EMU/MM3D/releases/download/v1.0/MM3D.7z";
 
     // GitHub release check (releases do app Android)
     private static final String GITHUB_OWNER = "WINDROID-EMU";
