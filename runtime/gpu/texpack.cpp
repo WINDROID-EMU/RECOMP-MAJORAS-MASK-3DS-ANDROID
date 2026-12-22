@@ -49,9 +49,12 @@ bool to_lower_eq(const char *a, const char *b, size_t n) {
     return true;
 }
 
-// Parse Citra/Azahar format: tex1_<W>x<H>_<16 hex>_<fmt>.png
+// Parse Citra/Azahar format: tex1_<W>x<H>_<16 hex>_<fmt>[_mip0].png
 bool parse_citra_stem(const std::string &stem, u64 &hash_out) {
     if (stem.size() < 24 || !to_lower_eq(stem.c_str(), "tex1_", 5)) return false;
+    // Skip non-zero mip levels (_mip1, _mip2, ...) so mip0 is always kept
+    const size_t mip_pos = stem.rfind("_mip");
+    if (mip_pos != std::string::npos && stem.compare(mip_pos, 5, "_mip0") != 0) return false;
     const size_t us = stem.find('_', 5);
     if (us == std::string::npos || us + 1 + 16 > stem.size()) return false;
     if (us + 1 + 16 < stem.size() && stem[us + 1 + 16] != '_') return false;
@@ -144,22 +147,39 @@ u32 generation() { return g_gen.load(std::memory_order_relaxed); }
 bool active() { return g_active.load(std::memory_order_relaxed); }
 bool has_citra() { return g_has_citra.load(std::memory_order_relaxed); }
 
-bool load_replacement(u64 e_hash, const u8 *raw, u32 raw_size, Image &out) {
+bool load_replacement(u64 e_hash, const u8 *raw, u32 raw_size, u32 mip0_size, Image &out) {
     if (!active()) return false;
+    static std::atomic<u32> g_hits{0};
     std::string path;
     {
         std::lock_guard<std::mutex> lk(g_mtx);
         auto it = g_native_map.find(e_hash);
         if (it != g_native_map.end()) {
             path = it->second;
-        } else if (!g_citra_map.empty() && raw && raw_size > 0) {
-            const u64 xh = XXH64(raw, raw_size, 0);
-            auto cit = g_citra_map.find(xh);
-            if (cit != g_citra_map.end()) path = cit->second;
+        } else if (!g_citra_map.empty() && raw) {
+            if (mip0_size > 0) {
+                const u64 xh0 = XXH64(raw, mip0_size, 0);
+                auto cit = g_citra_map.find(xh0);
+                if (cit != g_citra_map.end()) path = cit->second;
+            }
+            if (path.empty() && raw_size > 0 && raw_size != mip0_size) {
+                const u64 xh = XXH64(raw, raw_size, 0);
+                auto cit = g_citra_map.find(xh);
+                if (cit != g_citra_map.end()) path = cit->second;
+            }
         }
     }
     if (path.empty()) return false;
-    return decode_png_file(path, out);
+    const bool ok = decode_png_file(path, out);
+    if (ok) {
+        const u32 n = g_hits.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (n == 1 || n % 25 == 0) {
+            const size_t slash = path.find_last_of('/');
+            const char *base = slash == std::string::npos ? path.c_str() : path.c_str() + slash + 1;
+            LOG("texpack: replaced #%u (%ux%u) %s\n", n, out.w, out.h, base);
+        }
+    }
+    return ok;
 }
 
 }  // namespace texpack

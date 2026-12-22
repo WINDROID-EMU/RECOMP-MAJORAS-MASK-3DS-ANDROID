@@ -1318,7 +1318,8 @@ const Img *get_texture(const TexEntry *e, const TexUnitState *up = nullptr, u32 
     if (texpack::active()) {
         texpack::Image rep;
         const u8 *raw = texpack::has_citra() ? pptr(e->addr) : nullptr;
-        if (texpack::load_replacement(e->hash, raw, e->size, rep)) {
+        const u32 mip0_size = texture_level_bytes(e->w, e->h, e->fmt);
+        if (texpack::load_replacement(e->hash, raw, e->size, mip0_size, rep)) {
             ImgP t = make_img(rep.w, rep.h, VK_FORMAT_R8G8B8A8_UNORM, 1, kTexUsage);
             const size_t nbytes = (size_t)rep.w * rep.h * 4;
             const Slice sb = arena(nbytes);
