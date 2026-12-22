@@ -88,12 +88,34 @@ int main(int argc, char **argv) {
     // Frameworks/, or lib/ on Linux), saves in platform::app_data_dir() (the app's own container on iOS)
 #ifdef __ANDROID__
     bundle = true;
-    g_save_base = platform::app_data_dir();
+    const std::string internal_base = platform::app_data_dir();
+    const std::filesystem::path sdcard_mm3d = "/sdcard/MM3D";
+    std::error_code save_ec;
+    std::filesystem::create_directories(sdcard_mm3d, save_ec);
+    const bool use_sdcard = !save_ec && std::filesystem::is_directory(sdcard_mm3d, save_ec);
+    g_save_base = use_sdcard ? sdcard_mm3d.string() : internal_base;
+    if (use_sdcard) {
+        const std::filesystem::path old_root = std::filesystem::path(internal_base) / "0004000000125600";
+        const std::filesystem::path new_root = sdcard_mm3d / "0004000000125600";
+        if (std::filesystem::exists(old_root / "savedata", save_ec) && !std::filesystem::exists(new_root / "savedata", save_ec)) {
+            std::filesystem::create_directories(new_root, save_ec);
+            std::filesystem::copy(old_root / "savedata", new_root / "savedata",
+                                  std::filesystem::copy_options::recursive | std::filesystem::copy_options::skip_existing, save_ec);
+            if (std::filesystem::exists(old_root / "settings.ini", save_ec) && !std::filesystem::exists(new_root / "settings.ini", save_ec)) {
+                std::filesystem::copy_file(old_root / "settings.ini", new_root / "settings.ini", save_ec);
+            }
+            if (std::filesystem::exists(old_root / "savedata.format", save_ec) && !std::filesystem::exists(new_root / "savedata.format", save_ec)) {
+                std::filesystem::copy_file(old_root / "savedata.format", new_root / "savedata.format", save_ec);
+            }
+        }
+    }
     if (const char *ext = SDL_GetAndroidExternalStoragePath(); ext && *ext &&
         std::filesystem::exists(std::filesystem::path(ext) / "game" / "exheader.bin")) {
         dir = (std::filesystem::path(ext) / "game").string();
+    } else if (std::filesystem::exists(sdcard_mm3d / "exheader.bin")) {
+        dir = sdcard_mm3d.string();
     } else {
-        dir = (std::filesystem::path(g_save_base) / "game").string();
+        dir = (std::filesystem::path(internal_base) / "game").string();
     }
 #else
     if (const std::string exe = platform::exe_path(); !exe.empty()) {

@@ -270,12 +270,23 @@ static void pip_finger_gesture(int mode, int phase, float x0, float y0, float x1
 static std::atomic<bool> in_background;  // (iOS) the app is not on screen: nothing runs or draws
 
 #if TARGET_OS_IOS || defined(__ANDROID__)
-// Leaving the screen: the menu opens, which pauses the game and saves the settings, so the player comes back to a
+// Leaving the screen: the menu opens on iOS, which pauses the game and saves the settings, so the player comes back to a
 // paused game; nothing is drawn meanwhile (mobile OSes refuse GPU work from the background). SDL calls this on the main
 // thread while the main loop polls events.
+#ifdef __ANDROID__
+#include <jni.h>
+static std::atomic<bool> g_reload_settings{false};
+extern "C" JNIEXPORT void JNICALL Java_org_recomp3ds_mm3d_MainActivity_nativeReloadSettings(JNIEnv *, jclass) {
+    g_reload_settings.store(true);
+}
+#endif
 static bool SDLCALL app_events(void *, SDL_Event *ev) {
     if (ev->type == SDL_EVENT_WILL_ENTER_BACKGROUND) {
+#if !defined(__ANDROID__)
         if (!menu::is_open() && !menu::keyboard_open()) menu::toggle();
+#else
+        settings_save();
+#endif
         paused = true;
         in_background = true;
     }
@@ -712,13 +723,21 @@ static void write_window_shot(SDL_Renderer *r, const char *prefix) {
 // automatic focus, the game's profile picks the focused screen (Tab flips it until the profile's choice changes).
 struct Placement {
     SDL_FRect top{}, bottom{};  // w 0: not shown
+    SDL_FRect bottom_src{};     // optional crop rect inside bottom texture (w 0: full 320x240)
     int pip = -1;               // the screen in the corner (-1: none)
     float alpha = 1;            // the corner screen's opacity
     bool panel = false;         // the bottom screen is a panel over the top one (profile "focus panel")
     bool card = false;          // ... drawn as a card (it is opaque), else floating on its own alpha
+    bool file_select = false;   // MM3D Select File: custom compact info card + cropped save slots
 };
 static float panel_anim;  // 0..1: the panel coming in / going out
 static Placement placement;
+static const SDL_FRect kFileSlotSrc[3] = {
+    {13.0f, 46.0f, 292.0f, 44.0f},
+    {13.0f, 98.0f, 292.0f, 44.0f},
+    {13.0f, 150.0f, 292.0f, 44.0f},
+};
+static SDL_FRect file_slot_dst[3];
 static int manual_flip;                                  // Tab while the profile picks the screen
 static profile::Focus flip_for = profile::FOCUS_NONE;   // the profile's choice when Tab was pressed
 static Uint64 pip_active_until;
@@ -826,6 +845,44 @@ static bool mm3d_items_screen() {
     return r32(0x0072F5C4u) == items;
 }
 
+// Detect MM3D Select File screen via its signature olive header + purple side bands on the top screen.
+static bool mm3d_file_select_screen() {
+    if (g_game.program_id != 0x0004000000125600ull) return false;
+    const u32 main_screen = r32(0x00656B04u);
+    const u32 active_screen = r32(0x0072F5C4u);
+    if (main_screen && active_screen == main_screen) return false;
+    static u64 last_check_frame = ~0ull;
+    static int streak = 0;
+    static bool detected = false;
+    if (frame_count == last_check_frame) return detected;
+    if (frame_count % 6 != 0 && last_check_frame != ~0ull) return detected;
+    last_check_frame = frame_count;
+    static u32 buf[400 * 240];
+    convert_fb(kernel::gsp_framebuffer(0), 400, buf);
+    auto purple = [&](int x, int y) {
+        const u32 p = buf[y * 400 + x];
+        const int r = (int)(p & 255), g = (int)((p >> 8) & 255), b = (int)((p >> 16) & 255);
+        return r > g + 15 && b > g + 15 && b >= r - 10 && r >= 40 && r <= 130 && b >= 50 && b <= 130;
+    };
+    auto olive = [&](int x, int y) {
+        const u32 p = buf[y * 400 + x];
+        const int r = (int)(p & 255), g = (int)((p >> 8) & 255), b = (int)((p >> 16) & 255);
+        return r >= 55 && r <= 145 && g >= 60 && g <= 150 && b >= 15 && b <= 85 && r > b + 15 && g > b + 15;
+    };
+    int p_ok = 0, o_ok = 0;
+    for (int y : {60, 120, 220}) {
+        if (purple(12, y)) p_ok++;
+        if (purple(388, y)) p_ok++;
+    }
+    for (int x : {330, 355, 380}) {
+        if (olive(x, 10)) o_ok++;
+    }
+    const bool match = p_ok >= 4 && o_ok >= 2;
+    streak = match ? std::min(streak + 1, 4) : std::max(streak - 1, 0);
+    detected = streak >= 2;
+    return detected;
+}
+
 // 0 top, 1 bottom
 static int focused_screen() {
     const profile::Focus f = auto_focus();
@@ -871,7 +928,7 @@ static SDL_FRect screen_area(const ScreenLayout &l) { return l.area.w ? l.area :
 
 static void place_screens() {
     const ScreenLayout &l = layouts[shown_layout()];
-    placement = {l.top, l.bottom, -1, 1};
+    placement = {l.top, l.bottom, {}, -1, 1};
     profile::set_runtime("single", single_layout());
     static const bool debug = getenv("RECOMP_PROFILE_DEBUG");  // (a "debug" runtime flag for writing profiles)
     profile::set_runtime("debug", debug);
@@ -912,6 +969,28 @@ static void place_screens() {
         return;
     }
     panel_anim = 0;
+    // MM3D Select File: keep the top screen full size and place the 3 slot buttons (no background/frame) inside the top header bar
+    if (!manual_flip && mm3d_file_select_screen()) {
+        placement.top = fit(0);
+        placement.bottom = {};
+        placement.bottom_src = {};
+        placement.pip = -1;
+        placement.alpha = 1.0f;
+        placement.file_select = true;
+        pip_rect = pip_grip = pip_handle = {};
+        const SDL_FRect &t = placement.top;
+        const float kx = t.w / 400.0f, ky = t.h / 240.0f;
+        const float bar_x = t.x + 114.0f * kx;
+        const float bar_w = (400.0f - 114.0f - 6.0f) * kx;
+        const float bar_y = t.y + 3.0f * ky;
+        const float bar_h = 20.0f * ky;
+        const float gap = 5.0f * kx;
+        const float bw = (bar_w - 2.0f * gap) / 3.0f;
+        const float bh = std::min(bar_h, bw * (44.0f / 292.0f) * 1.15f);
+        const float by = bar_y + (bar_h - bh) * 0.5f;
+        for (int i = 0; i < 3; i++) file_slot_dst[i] = {bar_x + i * (bw + gap), by, bw, bh};
+        return;
+    }
     const int main = focused_screen(), other = main ^ 1;
     (main ? placement.bottom : placement.top) = fit(main);
     (other ? placement.bottom : placement.top) = {};
@@ -1072,11 +1151,29 @@ static void pip_finger_gesture(int mode, int phase, float x0, float y0, float x1
 static bool bottom_at(float wx, float wy, int &tx, int &ty) {
     float lx, ly;
     SDL_RenderCoordinatesFromWindow(renderer, wx, wy, &lx, &ly);
+    if (placement.file_select) {
+        for (int i = 0; i < 3; i++) {
+            const SDL_FRect &d = file_slot_dst[i];
+            if (d.w > 0 && lx >= d.x && lx < d.x + d.w && ly >= d.y && ly < d.y + d.h) {
+                const SDL_FRect &src = kFileSlotSrc[i];
+                tx = std::clamp((int)(src.x + (lx - d.x) * src.w / d.w), 0, 319);
+                ty = std::clamp((int)(src.y + (ly - d.y) * src.h / d.h), 0, 239);
+                return true;
+            }
+        }
+        return false;
+    }
     const SDL_FRect &b = placement.bottom;
     if (!b.w || ((placement.pip == 1 || placement.panel) && placement.alpha <= 0.5f) || lx < b.x || lx >= b.x + b.w || ly < b.y || ly >= b.y + b.h)
         return false;
-    tx = std::clamp((int)((lx - b.x) * 320 / b.w), 0, 319);
-    ty = std::clamp((int)((ly - b.y) * 240 / b.h), 0, 239);
+    const SDL_FRect &src = placement.bottom_src;
+    if (src.w > 0 && src.h > 0) {
+        tx = std::clamp((int)(src.x + (lx - b.x) * src.w / b.w), 0, 319);
+        ty = std::clamp((int)(src.y + (ly - b.y) * src.h / b.h), 0, 239);
+    } else {
+        tx = std::clamp((int)((lx - b.x) * 320 / b.w), 0, 319);
+        ty = std::clamp((int)((ly - b.y) * 240 / b.h), 0, 239);
+    }
     return true;
 }
 
@@ -1209,7 +1306,20 @@ static void present() {
             SDL_SetTextureAlphaModFloat(t, pl.alpha);
         }
         set_filter(t, d.w * f, t->w);
-        SDL_RenderTexture(renderer, t, nullptr, &d);
+        if (screen == 1 && pl.bottom_src.w > 0 && pl.bottom_src.h > 0) {
+            const float sx = (float)t->w / 320.0f, sy = (float)t->h / 240.0f;
+            const SDL_FRect sr{pl.bottom_src.x * sx, pl.bottom_src.y * sy, pl.bottom_src.w * sx, pl.bottom_src.h * sy};
+            if (pl.file_select) {
+                const float b = std::max(1.5f, d.h * 0.015f);
+                const SDL_FRect fr{d.x - b, d.y - b, d.w + 2 * b, d.h + 2 * b};
+                SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
+                SDL_SetRenderDrawColorFloat(renderer, 0, 0, 0, 0.72f);
+                SDL_RenderFillRect(renderer, &fr);
+            }
+            SDL_RenderTexture(renderer, t, &sr, &d);
+        } else {
+            SDL_RenderTexture(renderer, t, nullptr, &d);
+        }
         if (corner) SDL_SetTextureAlphaModFloat(t, 1);
     };
     if (pl.panel) {
@@ -1222,6 +1332,15 @@ static void present() {
         if (pl.pip == 0) stacks::draw(renderer, pl.bottom, f, pl.alpha);
         draw(pl.pip == 0 ? 0 : 1);
         if (pl.pip != 0) stacks::draw(renderer, pl.bottom, f, pl.pip == 1 ? pl.alpha : 1);
+    }
+    if (pl.file_select && t_bottom) {
+        const float sx = (float)t_bottom->w / 320.0f, sy = (float)t_bottom->h / 240.0f;
+        set_filter(t_bottom, file_slot_dst[0].w * f, t_bottom->w);
+        for (int i = 0; i < 3; i++) {
+            const SDL_FRect sr{kFileSlotSrc[i].x * sx, kFileSlotSrc[i].y * sy,
+                               kFileSlotSrc[i].w * sx, kFileSlotSrc[i].h * sy};
+            SDL_RenderTexture(renderer, t_bottom, &sr, &file_slot_dst[i]);
+        }
     }
     if (pl.pip >= 0 && (pip_hover || (touch::enabled() && pl.alpha > 0.5f))) {  // grip tab (three bars), resize handle (a diagonal)
         SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
@@ -1916,6 +2035,17 @@ void frontend_run() {
         }
         if (touch::take_menu()) menu::toggle();
         if (touch::take_swap()) swap_screens();
+#ifdef __ANDROID__
+        if (g_reload_settings.exchange(false)) {
+            settings_load();
+            if (g_settings.scale) frontend_set_scale_mode(g_settings.scale);
+            else if (scale_mode >= 0) scale_mode = 0;
+            gpu::set_texture_filter(g_settings.tex_filter);
+            audio::set_volume(g_settings.volume / 100.0f);
+            LOG("frontend: reloaded settings.ini (scale=%d tex_filter=%d volume=%d)\n",
+                g_settings.scale, g_settings.tex_filter, g_settings.volume);
+        }
+#endif
         update_auto_scale();
         menu::update();
         if (menu::is_open() && !paused) touch::reset();  // (fingers lifted while it is open are not seen)

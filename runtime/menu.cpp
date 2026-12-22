@@ -25,6 +25,10 @@
 #include "hud.h"
 #include "touch.h"
 
+#ifdef __ANDROID__
+#include <jni.h>
+#endif
+
 namespace kernel {
 std::string save_root();  // (kernel.h clashes with MacTypes.h)
 }
@@ -854,7 +858,27 @@ void finger_event(const SDL_Event &ev) {
 
 }  // namespace
 
+#ifdef __ANDROID__
+static void open_android_settings() {
+    cloud_flush();
+    settings_save();
+    JNIEnv *env = (JNIEnv *)SDL_GetAndroidJNIEnv();
+    jobject activity = (jobject)SDL_GetAndroidActivity();
+    if (!env || !activity) return;
+    jclass cls = env->GetObjectClass(activity);
+    jmethodID mid = cls ? env->GetMethodID(cls, "openSettings", "()V") : nullptr;
+    if (mid) env->CallVoidMethod(activity, mid);
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    if (cls) env->DeleteLocalRef(cls);
+    env->DeleteLocalRef(activity);
+}
+#endif
+
 void toggle() {
+#ifdef __ANDROID__
+    open_android_settings();
+    return;
+#endif
     open_ = !open_;
     stack.clear();
     fingers.clear();

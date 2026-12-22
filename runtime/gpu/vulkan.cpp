@@ -498,16 +498,30 @@ std::string spv_cache_path(const std::string &src, shaderc_shader_kind kind) {
 }
 
 std::vector<u32> compile_glsl(const std::string &src, shaderc_shader_kind kind, const char *name) {
+    static std::mutex spv_mem_mtx;
+    static std::unordered_map<std::string, std::vector<u32>> spv_mem_cache;
     const std::string cache_path = spv_cache_path(src, kind);
     if (!cache_path.empty()) {
-        std::error_code ec;
-        const auto sz = std::filesystem::file_size(cache_path, ec);
-        if (!ec && sz > 0 && (sz % 4) == 0) {
-            if (FILE *f = fopen(cache_path.c_str(), "rb")) {
+        {
+            std::lock_guard<std::mutex> lk(spv_mem_mtx);
+            auto it = spv_mem_cache.find(cache_path);
+            if (it != spv_mem_cache.end()) return it->second;
+        }
+        if (FILE *f = fopen(cache_path.c_str(), "rb")) {
+            fseek(f, 0, SEEK_END);
+            const long sz = ftell(f);
+            fseek(f, 0, SEEK_SET);
+            if (sz > 0 && (sz % 4) == 0) {
                 std::vector<u32> cached(static_cast<size_t>(sz / 4));
                 const size_t got = fread(cached.data(), 1, static_cast<size_t>(sz), f);
                 fclose(f);
-                if (got == static_cast<size_t>(sz)) return cached;
+                if (got == static_cast<size_t>(sz)) {
+                    std::lock_guard<std::mutex> lk(spv_mem_mtx);
+                    spv_mem_cache.emplace(cache_path, cached);
+                    return cached;
+                }
+            } else {
+                fclose(f);
             }
         }
     }
@@ -531,6 +545,10 @@ std::vector<u32> compile_glsl(const std::string &src, shaderc_shader_kind kind, 
     }
     shaderc_result_release(r);
     if (!spv.empty() && !cache_path.empty()) {
+        {
+            std::lock_guard<std::mutex> lk(spv_mem_mtx);
+            spv_mem_cache.emplace(cache_path, spv);
+        }
         std::error_code ec;
         std::filesystem::create_directories(g_save_base + "/shadercache/spv", ec);
         if (!ec) {

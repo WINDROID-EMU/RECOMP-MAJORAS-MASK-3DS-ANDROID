@@ -587,11 +587,17 @@ SDL_Texture *mm3d_map_tex = nullptr;
 
 // Keep only the map layer (teal/cyan terrain, white outline, Link arrow, colorful markers)
 // and discard the brown/parchment background & compass artwork.
+inline bool is_mm3d_map_terrain(u32 r, u32 g, u32 b) {
+    // Teal / cyan / blue-gray map terrain (e.g. #5a8b8a, #6c8889, #537f82).
+    // Require noticeable green/cyan dominance over red so neutral gray/brown fades never match.
+    return b >= 58 && g >= 62 && g >= r + 8 && b + 4 >= r;
+}
+
 inline bool is_mm3d_map_pixel(u32 r, u32 g, u32 b) {
-    // 1. Teal / cyan / blue-gray map terrain (e.g. #5a8b8a, #6c8889, #537f82)
-    if (b >= 55 && b + 4 >= r && g >= r) return true;
+    // 1. Teal / cyan / blue-gray map terrain
+    if (is_mm3d_map_terrain(r, g, b)) return true;
     // 2. White / bright silver map border & labels (e.g. #d9d8d8, #9dbcb4)
-    if (r >= 135 && g >= 135 && b >= 130) return true;
+    if (r >= 165 && g >= 165 && b >= 160) return true;
     // 3. Link's bright yellow arrow
     if (r >= 170 && g >= 140 && b <= 110) return true;
     // 4. Colorful markers (entrances, chests, owl statues, boss icon)
@@ -941,6 +947,7 @@ void bottom_image(const u32 *img, int w, int h, int pitch) {
     mask.assign((size_t)kMapSrcW * kMapSrcH, 0);
 
     int kept = 0;
+    int terrain = 0;
     for (int y = 0; y < kMapSrcH; y++) {
         const int sy = std::clamp((kMapSrcY + y) * h / 240, 0, h - 1);
         const u32 *row = img + (size_t)sy * pitch;
@@ -948,28 +955,36 @@ void bottom_image(const u32 *img, int w, int h, int pitch) {
             const int sx = std::clamp((kMapSrcX + x) * w / 320, 0, w - 1);
             const u32 p = row[sx];
             const u32 rr = p & 255, gg = (p >> 8) & 255, bb = (p >> 16) & 255;
+            if (is_mm3d_map_terrain(rr, gg, bb)) terrain++;
             if (is_mm3d_map_pixel(rr, gg, bb)) {
                 const size_t idx = (size_t)y * kMapSrcW + x;
-                tmp[idx] = (p & 0x00FFFFFFu) | 0xF0000000u;
+                tmp[idx] = (p & 0x00FFFFFFu) | 0xFF000000u;
                 mask[idx] = 1;
                 kept++;
             }
         }
     }
+    // Reject transition / fade frames (too dark/empty or full-screen white/bright wipe) so no chromakey
+    // artifacts of the bottom screen background flash on the top screen during area changes.
+    constexpr int kTotalMapPx = kMapSrcW * kMapSrcH;
+    const bool valid_map = terrain >= 150 && kept >= 250 && kept <= (kTotalMapPx * 55 / 100);
+    if (!valid_map) {
+        std::lock_guard<std::mutex> lock(map_tex_mutex);
+        map_has_pixels = false;
+        return;
+    }
     // Add a subtle 1px dark outline around the extracted map silhouette so it stays crisp over bright scenes
-    if (kept > 0) {
-        for (int y = 1; y < kMapSrcH - 1; y++) {
-            for (int x = 1; x < kMapSrcW - 1; x++) {
-                const size_t idx = (size_t)y * kMapSrcW + x;
-                if (mask[idx]) continue;
-                if (mask[idx - 1] || mask[idx + 1] || mask[idx - kMapSrcW] || mask[idx + kMapSrcW])
-                    tmp[idx] = 0xA0000000u;
-            }
+    for (int y = 1; y < kMapSrcH - 1; y++) {
+        for (int x = 1; x < kMapSrcW - 1; x++) {
+            const size_t idx = (size_t)y * kMapSrcW + x;
+            if (mask[idx]) continue;
+            if (mask[idx - 1] || mask[idx + 1] || mask[idx - kMapSrcW] || mask[idx + kMapSrcW])
+                tmp[idx] = 0xA0000000u;
         }
     }
     std::lock_guard<std::mutex> lock(map_tex_mutex);
     map_px_buf.swap(tmp);
-    map_has_pixels = kept > 16;
+    map_has_pixels = true;
     map_px_dirty = true;
 }
 

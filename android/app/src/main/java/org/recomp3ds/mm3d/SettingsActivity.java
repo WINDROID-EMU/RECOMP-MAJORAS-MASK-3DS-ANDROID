@@ -55,7 +55,9 @@ public class SettingsActivity extends Activity {
     }
 
     private File settingsFile() {
-        File dir = new File(getFilesDir(), TITLE_ID);
+        File sdMm3d = new File(android.os.Environment.getExternalStorageDirectory(), "MM3D");
+        File base = (sdMm3d.isDirectory() || sdMm3d.mkdirs()) && sdMm3d.canWrite() ? sdMm3d : getFilesDir();
+        File dir = new File(base, TITLE_ID);
         if (!dir.exists()) dir.mkdirs();
         return new File(dir, "settings.ini");
     }

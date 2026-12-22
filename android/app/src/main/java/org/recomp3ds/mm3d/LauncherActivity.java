@@ -141,11 +141,19 @@ public class LauncherActivity extends Activity {
         }
     }
 
+    private static File shadercacheDir(android.content.Context ctx) {
+        File sdMm3d = new File(android.os.Environment.getExternalStorageDirectory(), "MM3D");
+        if ((sdMm3d.isDirectory() || sdMm3d.mkdirs()) && sdMm3d.canWrite()) {
+            return new File(sdMm3d, "shadercache");
+        }
+        return new File(ctx.getFilesDir(), "shadercache");
+    }
+
     public static int extractBundledShaders(android.content.Context ctx) {
         int copied = 0;
         try {
             android.content.res.AssetManager am = ctx.getAssets();
-            File baseDst = new File(ctx.getFilesDir(), "shadercache");
+            File baseDst = shadercacheDir(ctx);
             if (!baseDst.exists()) baseDst.mkdirs();
             String[] rootItems = am.list("shadercache");
             if (rootItems != null) {
@@ -906,7 +914,7 @@ public class LauncherActivity extends Activity {
         }
 
         boolean hasPipelines = new File(g, "pipelines.bin").isFile();
-        File spvDir = new File(getFilesDir(), "shadercache/spv");
+        File spvDir = new File(shadercacheDir(this), "spv");
         int spvCount = (spvDir.isDirectory() && spvDir.list() != null) ? spvDir.list().length : 0;
         statusShaders.setText("Shaders: " + (hasPipelines ? "pipelines.bin OK" : "sem pipelines.bin")
             + " • " + spvCount + " SPV");

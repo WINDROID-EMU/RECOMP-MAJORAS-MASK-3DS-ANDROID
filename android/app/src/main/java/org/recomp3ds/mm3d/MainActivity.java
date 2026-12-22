@@ -13,6 +13,17 @@ import org.libsdl.app.SDLActivity;
 
 public class MainActivity extends SDLActivity {
     private static final String TAG = "turnip_loader";
+    private volatile boolean pendingSettingsReload = false;
+
+    private static native void nativeReloadSettings();
+
+    public void openSettings() {
+        pendingSettingsReload = true;
+        runOnUiThread(() -> {
+            android.content.Intent i = new android.content.Intent(this, SettingsActivity.class);
+            startActivity(i);
+        });
+    }
 
     private static void copyFile(File src, File dst) throws Exception {
         try (InputStream in = new FileInputStream(src);
@@ -185,6 +196,13 @@ public class MainActivity extends SDLActivity {
         // Mantém a rotação baseada no sensor do aparelho (landscape) ao voltar do app em segundo plano
         setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
         applyImmersiveFullscreen();
+        if (pendingSettingsReload) {
+            pendingSettingsReload = false;
+            try {
+                nativeReloadSettings();
+            } catch (UnsatisfiedLinkError ignored) {
+            }
+        }
     }
 
     @Override
