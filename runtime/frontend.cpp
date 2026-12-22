@@ -277,8 +277,12 @@ static std::atomic<bool> in_background;  // (iOS) the app is not on screen: noth
 #ifdef __ANDROID__
 #include <jni.h>
 static std::atomic<bool> g_reload_settings{false};
+static std::atomic<bool> g_open_touch_editor{false};
 extern "C" JNIEXPORT void JNICALL Java_org_recomp3ds_mm3d_MainActivity_nativeReloadSettings(JNIEnv *, jclass) {
     g_reload_settings.store(true);
+}
+extern "C" JNIEXPORT void JNICALL Java_org_recomp3ds_mm3d_MainActivity_nativeOpenTouchEditor(JNIEnv *, jclass) {
+    g_open_touch_editor.store(true);
 }
 #endif
 static bool SDLCALL app_events(void *, SDL_Event *ev) {
@@ -2044,9 +2048,13 @@ void frontend_run() {
             else if (scale_mode >= 0) scale_mode = 0;
             gpu::set_texture_filter(g_settings.tex_filter);
             texpack::reload(g_save_base + "/textures", g_settings.tex_pack);
+            touch::invalidate_layout();
             audio::set_volume(g_settings.volume / 100.0f);
             LOG("frontend: reloaded settings.ini (scale=%d tex_filter=%d volume=%d)\n",
                 g_settings.scale, g_settings.tex_filter, g_settings.volume);
+        }
+        if (g_open_touch_editor.exchange(false)) {
+            touch::set_editing(true);
         }
 #endif
         update_auto_scale();

@@ -193,99 +193,6 @@
       gap: 10px; margin-bottom: 10px;
     }
 
-    .preview-stage {
-      position: relative; width: 100%; aspect-ratio: 16 / 9; max-height: 220px;
-      background:
-        linear-gradient(rgba(255, 255, 255, 0.025) 1px, transparent 1px),
-        linear-gradient(90deg, rgba(255, 255, 255, 0.025) 1px, transparent 1px),
-        radial-gradient(ellipse at center, #141a24 0%, #080a0e 100%);
-      background-size: 28px 28px, 28px 28px, 100% 100%;
-      border: 1px solid var(--border-strong); border-radius: var(--radius);
-      overflow: hidden; margin-bottom: 14px; touch-action: none;
-    }
-    .preview-stage.edit-active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
-    .stage-hint {
-      position: absolute; inset: 0; display: flex; flex-direction: column;
-      align-items: center; justify-content: center; pointer-events: none;
-      color: rgba(255, 255, 255, 0.16); font-size: 10.5px; font-weight: 700;
-      letter-spacing: 0.16em; text-transform: uppercase;
-    }
-
-    .vctrl {
-      position: absolute;
-      transform: translate(-50%, -50%) scale(var(--vctrl-scale, 1));
-      opacity: var(--vctrl-opacity, 0.85);
-      display: flex; align-items: center; justify-content: center;
-      color: #f8fafc; font-weight: 800; font-size: 10px;
-      background: rgba(16, 20, 28, 0.78);
-      border: 1.5px solid rgba(255, 255, 255, 0.28);
-      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
-      touch-action: none; user-select: none;
-    }
-    .preview-stage.edit-active .vctrl { border-style: dashed; border-color: rgba(56, 189, 248, 0.85); cursor: grab; }
-    .preview-stage.edit-active .vctrl.dragging { border-style: solid; border-color: #ffffff; box-shadow: 0 0 14px rgba(56, 189, 248, 0.9); z-index: 10; cursor: grabbing; }
-
-    /* Editor de controles em tela cheia com fundo preto e grid de alinhamento */
-    .fs-editor {
-      position: fixed; inset: 0; z-index: 999;
-      display: none;
-      background-color: #000000;
-      background-image:
-        linear-gradient(rgba(56, 189, 248, 0.14) 1px, transparent 1px),
-        linear-gradient(90deg, rgba(56, 189, 248, 0.14) 1px, transparent 1px),
-        linear-gradient(rgba(255, 255, 255, 0.06) 1px, transparent 1px),
-        linear-gradient(90deg, rgba(255, 255, 255, 0.06) 1px, transparent 1px);
-      background-size: 20% 20%, 10% 10%, 5% 5%, 2.5% 2.5%;
-      background-position: 0 0, 0 0, 0 0, 0 0;
-      touch-action: none; user-select: none; overflow: hidden;
-    }
-    .fs-editor.open { display: block; }
-    .fs-editor .vctrl { border-style: dashed; border-color: rgba(56, 189, 248, 0.85); cursor: grab; }
-    .fs-editor .vctrl.dragging {
-      border-style: solid; border-color: #ffffff;
-      box-shadow: 0 0 18px rgba(56, 189, 248, 0.95);
-      z-index: 20; cursor: grabbing;
-    }
-    .fs-center-x, .fs-center-y {
-      position: absolute; pointer-events: none; background: rgba(56, 189, 248, 0.25);
-    }
-    .fs-center-x { left: 0; right: 0; top: 50%; height: 1px; }
-    .fs-center-y { top: 0; bottom: 0; left: 50%; width: 1px; }
-    .fs-guide {
-      position: absolute; pointer-events: none; display: none;
-      background: #38bdf8; box-shadow: 0 0 8px rgba(56, 189, 248, 0.9); z-index: 15;
-    }
-    .fs-guide-v { top: 0; bottom: 0; width: 1px; }
-    .fs-guide-h { left: 0; right: 0; height: 1px; }
-    .fs-toolbar {
-      position: absolute; top: 10px; left: 50%; transform: translateX(-50%);
-      z-index: 30; display: flex; align-items: center; gap: 8px;
-      padding: 6px 10px; border-radius: 6px;
-      background: rgba(10, 14, 22, 0.9); border: 1px solid rgba(56, 189, 248, 0.4);
-      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.7);
-    }
-    .fs-coords {
-      font-size: 10.5px; color: var(--accent); font-weight: 700;
-      min-width: 78px; text-align: center; font-variant-numeric: tabular-nums;
-    }
-    .v-trigger { width: 50px; height: 24px; border-radius: 5px; }
-    .v-trigger-z { width: 42px; height: 21px; border-radius: 4px; font-size: 9.5px; }
-    .v-cpad { width: 54px; height: 54px; border-radius: 50%; background: radial-gradient(circle at 35% 30%, #4b5563 0%, #1f2937 70%, #111827 100%); }
-    .v-cstick { width: 32px; height: 32px; border-radius: 50%; font-size: 8.5px; background: radial-gradient(circle at 35% 30%, #9ca3af 0%, #4b5563 70%); }
-    .v-dpad { width: 52px; height: 52px; border-radius: 10px; font-size: 9px; }
-    .v-abxy-group { width: 74px; height: 74px; border-radius: 50%; background: rgba(14, 18, 26, 0.45); border: 1px dashed rgba(255, 255, 255, 0.18); }
-    .v-abxy-group .dot {
-      position: absolute; width: 20px; height: 20px; border-radius: 50%;
-      display: flex; align-items: center; justify-content: center;
-      font-size: 9px; font-weight: 800; background: rgba(12, 16, 22, 0.92);
-      border: 1px solid rgba(255, 255, 255, 0.25);
-    }
-    .v-abxy-group .dot-x { top: 3px; left: 50%; transform: translateX(-50%); color: #60a5fa; }
-    .v-abxy-group .dot-b { bottom: 3px; left: 50%; transform: translateX(-50%); color: #facc15; }
-    .v-abxy-group .dot-y { left: 3px; top: 50%; transform: translateY(-50%); color: #4ade80; }
-    .v-abxy-group .dot-a { right: 3px; top: 50%; transform: translateY(-50%); color: #f87171; }
-    .v-sys { padding: 4px 10px; border-radius: 999px; font-size: 8.5px; letter-spacing: 0.08em; }
-
     .hud-preview-box {
       width: 100%; padding: 14px 18px;
       background: linear-gradient(180deg, #10141c 0%, #080a0e 100%);
@@ -521,16 +428,9 @@
         <div class="controls-toolbar">
           <div style="display:flex; align-items:center; gap:10px;">
             <button id="btn-toggle-edit-controls" type="button" class="pc-btn pc-btn-accent">Editar Posições</button>
-            <span id="edit-mode-hint" style="font-size:11px; color:var(--text-secondary); letter-spacing:0.06em; text-transform:uppercase;">Travado</span>
+            <span id="edit-mode-hint" style="font-size:11px; color:var(--text-secondary); letter-spacing:0.06em; text-transform:uppercase;">Em jogo</span>
           </div>
           <button id="btn-reset-controls" type="button" class="pc-btn pc-btn-danger">Resetar Layout</button>
-        </div>
-
-        <div id="controls-stage" class="preview-stage">
-          <div class="stage-hint">
-            <span>Pré-visualização 16:9</span>
-            <span id="stage-sub-hint" style="font-size:9.5px; margin-top:4px;">Use Editar Controles no menu em jogo para ajuste fino</span>
-          </div>
         </div>
 
         <div class="option-list">
@@ -629,20 +529,6 @@
     <span id="toast-message">Configurações salvas</span>
   </div>
 
-  <!-- Editor de controles em tela cheia -->
-  <div id="fs-controls-editor" class="fs-editor" aria-hidden="true">
-    <div class="fs-center-x"></div>
-    <div class="fs-center-y"></div>
-    <div id="fs-guide-v" class="fs-guide fs-guide-v"></div>
-    <div id="fs-guide-h" class="fs-guide fs-guide-h"></div>
-    <div class="fs-toolbar">
-      <button id="fs-btn-snap" type="button" class="pc-btn pc-btn-accent">Grid: ON</button>
-      <span id="fs-coords" class="fs-coords">Arraste</span>
-      <button id="fs-btn-reset" type="button" class="pc-btn pc-btn-danger">Resetar</button>
-      <button id="fs-btn-done" type="button" class="pc-btn pc-btn-accent">Concluir</button>
-    </div>
-  </div>
-
   <script>
     const AVAILABLE_RESOLUTIONS = [
       { value: "0", label: "Auto (Tela)" },
@@ -699,9 +585,9 @@
         touch_scale: 100, touch_opacity: 85, free_camera: true, camera_invert_y: false, aim_speed: 100,
         touch_custom: false,
         positions: {
-          zl: [12, 16], l: [12, 32], zr: [88, 16], r: [88, 32],
-          cpad: [14, 74], dpad: [27, 46], cstick: [72, 46], abxy: [84, 74],
-          swap: [44, 88], menu: [56, 88]
+          zl: [11.7, 13.0], l: [11.7, 27.8], zr: [86.0, 13.0], r: [86.0, 27.8],
+          cpad: [11.7, 77.8], dpad: [26.7, 44.4], cstick: [72.9, 44.4], abxy: [86.0, 68.1],
+          select: [46.7, 90.7], start: [55.4, 90.7]
         }
       },
       hud: {
@@ -818,10 +704,6 @@
     }
 
     function renderControlsStage() {
-      const stage = document.getElementById("controls-stage");
-      stage.querySelectorAll(".vctrl").forEach(el => el.remove());
-      stage.style.setProperty("--vctrl-scale", (appState.controls.touch_scale / 100).toFixed(2));
-      stage.style.setProperty("--vctrl-opacity", (appState.controls.touch_opacity / 100).toFixed(2));
       document.getElementById("slider-ctrl-scale").value = appState.controls.touch_scale;
       document.getElementById("val-ctrl-scale").textContent = `${appState.controls.touch_scale}%`;
       document.getElementById("slider-ctrl-opacity").value = appState.controls.touch_opacity;
@@ -830,204 +712,35 @@
       document.getElementById("toggle-invert-y").checked = !!appState.controls.camera_invert_y;
       document.getElementById("slider-aim-speed").value = appState.controls.aim_speed;
       document.getElementById("val-aim-speed").textContent = `${appState.controls.aim_speed}%`;
-
-      const defs = [
-        { id: "zl", cls: "v-trigger-z", html: "ZL" },
-        { id: "l", cls: "v-trigger", html: "L" },
-        { id: "zr", cls: "v-trigger-z", html: "ZR" },
-        { id: "r", cls: "v-trigger", html: "R" },
-        { id: "cpad", cls: "v-cpad", html: "" },
-        { id: "dpad", cls: "v-dpad", html: "+" },
-        { id: "cstick", cls: "v-cstick", html: "C" },
-        { id: "abxy", cls: "v-abxy-group", html: `<span class="dot dot-x">X</span><span class="dot dot-y">Y</span><span class="dot dot-a">A</span><span class="dot dot-b">B</span>` },
-        { id: "swap", cls: "v-sys", html: "SWAP" },
-        { id: "menu", cls: "v-sys", html: "MENU" }
-      ];
-      const pos = appState.controls.positions || DEFAULT_STATE.controls.positions;
-      defs.forEach(d => {
-        const el = document.createElement("div");
-        el.className = `vctrl ${d.cls}`;
-        el.dataset.ctrlId = d.id;
-        el.innerHTML = d.html;
-        const [px, py] = pos[d.id] || [50, 50];
-        el.style.left = `${px}%`;
-        el.style.top = `${py}%`;
-        stage.appendChild(el);
-      });
     }
 
     function initControlsEvents() {
       const btnEdit = document.getElementById("btn-toggle-edit-controls");
-      const stage = document.getElementById("controls-stage");
-      const hint = document.getElementById("edit-mode-hint");
-      const subHint = document.getElementById("stage-sub-hint");
-      const fsEditor = document.getElementById("fs-controls-editor");
-      const fsGuideV = document.getElementById("fs-guide-v");
-      const fsGuideH = document.getElementById("fs-guide-h");
-      const fsCoords = document.getElementById("fs-coords");
-      const fsBtnSnap = document.getElementById("fs-btn-snap");
-      const fsBtnReset = document.getElementById("fs-btn-reset");
-      const fsBtnDone = document.getElementById("fs-btn-done");
-
-      let snapEnabled = true;
-      let activeDrag = null;
-      const GRID_X = 2.5;
-      const GRID_Y = 5.0;
-      const ALIGN_TOL = 1.6;
-
-      const ctrlDefs = [
-        { id: "zl", cls: "v-trigger-z", html: "ZL" },
-        { id: "l", cls: "v-trigger", html: "L" },
-        { id: "zr", cls: "v-trigger-z", html: "ZR" },
-        { id: "r", cls: "v-trigger", html: "R" },
-        { id: "cpad", cls: "v-cpad", html: "" },
-        { id: "dpad", cls: "v-dpad", html: "+" },
-        { id: "cstick", cls: "v-cstick", html: "C" },
-        { id: "abxy", cls: "v-abxy-group", html: `<span class="dot dot-x">X</span><span class="dot dot-y">Y</span><span class="dot dot-a">A</span><span class="dot dot-b">B</span>` },
-        { id: "swap", cls: "v-sys", html: "SWAP" },
-        { id: "menu", cls: "v-sys", html: "MENU" }
-      ];
-
-      function renderFullscreenControls() {
-        fsEditor.querySelectorAll(".vctrl").forEach(el => el.remove());
-        // Usa escala levemente maior no modo tela cheia para corresponder melhor ao jogo
-        const realScale = (appState.controls.touch_scale / 100) * 1.15;
-        fsEditor.style.setProperty("--vctrl-scale", realScale.toFixed(2));
-        fsEditor.style.setProperty("--vctrl-opacity", (appState.controls.touch_opacity / 100).toFixed(2));
-        const pos = appState.controls.positions || DEFAULT_STATE.controls.positions;
-        ctrlDefs.forEach(d => {
-          const el = document.createElement("div");
-          el.className = `vctrl ${d.cls}`;
-          el.dataset.ctrlId = d.id;
-          el.innerHTML = d.html;
-          const [px, py] = pos[d.id] || [50, 50];
-          el.style.left = `${px}%`;
-          el.style.top = `${py}%`;
-          fsEditor.appendChild(el);
-        });
-      }
-
-      function openFullscreenEditor() {
-        editControlsMode = true;
-        renderFullscreenControls();
-        fsEditor.classList.add("open");
-        fsEditor.setAttribute("aria-hidden", "false");
-        fsCoords.textContent = "Arraste";
-        fsGuideV.style.display = "none";
-        fsGuideH.style.display = "none";
-        hint.textContent = "Editando";
-      }
-
-      function closeFullscreenEditor(saveNow) {
-        editControlsMode = false;
-        activeDrag = null;
-        fsGuideV.style.display = "none";
-        fsGuideH.style.display = "none";
-        fsEditor.classList.remove("open");
-        fsEditor.setAttribute("aria-hidden", "true");
-        renderControlsStage();
-        hint.textContent = "Travado";
-        if (subHint) subHint.textContent = "Toque em Editar Posições para abrir o editor em tela cheia";
-        if (saveNow && window.AndroidBridge?.saveSettings) {
+      btnEdit.addEventListener("click", () => {
+        if (window.AndroidBridge?.saveSettings) {
           window.AndroidBridge.saveSettings(JSON.stringify(appState));
-          showToast("Layout de controles salvo");
         }
-      }
-
-      fsEditor.addEventListener("pointerdown", e => {
-        const el = e.target.closest(".vctrl");
-        if (!el || !fsEditor.contains(el)) return;
-        e.preventDefault();
-        e.stopPropagation();
-        const id = el.dataset.ctrlId;
-        const rect = fsEditor.getBoundingClientRect();
-        activeDrag = { el, id, rect, pointerId: e.pointerId };
-        el.classList.add("dragging");
-        try { el.setPointerCapture(e.pointerId); } catch (_) {}
-      });
-
-      fsEditor.addEventListener("pointermove", e => {
-        if (!activeDrag || e.pointerId !== activeDrag.pointerId) return;
-        e.preventDefault();
-        const r = activeDrag.rect;
-        let nx = Math.max(2.5, Math.min(97.5, ((e.clientX - r.left) / r.width) * 100));
-        let ny = Math.max(5.0, Math.min(95.0, ((e.clientY - r.top) / r.height) * 100));
-
-        let showGuideV = false, showGuideH = false;
-        const pos = appState.controls.positions || DEFAULT_STATE.controls.positions;
-
-        if (snapEnabled) {
-          nx = Math.round(nx / GRID_X) * GRID_X;
-          ny = Math.round(ny / GRID_Y) * GRID_Y;
-          showGuideV = true;
-          showGuideH = true;
+        if (window.AndroidBridge?.openInGameTouchEditor && window.AndroidBridge.openInGameTouchEditor()) {
+          return;
         }
-        // Alinhamento magnético com outros botões (segura na mesma linha/coluna)
-        for (const key in pos) {
-          if (key === activeDrag.id) continue;
-          const [ox, oy] = pos[key];
-          if (Math.abs(nx - ox) <= ALIGN_TOL) { nx = ox; showGuideV = true; }
-          if (Math.abs(ny - oy) <= ALIGN_TOL) { ny = oy; showGuideH = true; }
-        }
-        if (Math.abs(nx - 50) <= ALIGN_TOL) { nx = 50; showGuideV = true; }
-        if (Math.abs(ny - 50) <= ALIGN_TOL) { ny = 50; showGuideH = true; }
-
-        nx = Math.max(2.5, Math.min(97.5, Number(nx.toFixed(1))));
-        ny = Math.max(5.0, Math.min(95.0, Number(ny.toFixed(1))));
-
-        activeDrag.el.style.left = `${nx}%`;
-        activeDrag.el.style.top = `${ny}%`;
-        if (showGuideV) { fsGuideV.style.left = `${nx}%`; fsGuideV.style.display = "block"; }
-        else fsGuideV.style.display = "none";
-        if (showGuideH) { fsGuideH.style.top = `${ny}%`; fsGuideH.style.display = "block"; }
-        else fsGuideH.style.display = "none";
-        fsCoords.textContent = `${nx}% , ${ny}%`;
-
-        if (!appState.controls.positions) appState.controls.positions = structuredClone(DEFAULT_STATE.controls.positions);
-        appState.controls.positions[activeDrag.id] = [nx, ny];
-        appState.controls.touch_custom = true;
+        showToast("Abra o jogo para editar os controles na tela");
       });
-
-      const endDrag = e => {
-        if (!activeDrag || (e.pointerId !== undefined && e.pointerId !== activeDrag.pointerId)) return;
-        activeDrag.el.classList.remove("dragging");
-        try { activeDrag.el.releasePointerCapture(activeDrag.pointerId); } catch (_) {}
-        fsGuideV.style.display = "none";
-        fsGuideH.style.display = "none";
-        activeDrag = null;
-      };
-      fsEditor.addEventListener("pointerup", endDrag);
-      fsEditor.addEventListener("pointercancel", endDrag);
-
-      fsBtnSnap.addEventListener("click", () => {
-        snapEnabled = !snapEnabled;
-        fsBtnSnap.textContent = snapEnabled ? "Grid: ON" : "Grid: OFF";
-        fsBtnSnap.classList.toggle("pc-btn-accent", snapEnabled);
-      });
-      fsBtnReset.addEventListener("click", () => {
-        appState.controls = structuredClone(DEFAULT_STATE.controls);
-        appState.controls.touch_custom = false;
-        renderFullscreenControls();
-        fsCoords.textContent = "Resetado";
-      });
-      fsBtnDone.addEventListener("click", () => closeFullscreenEditor(true));
-
-      btnEdit.addEventListener("click", () => openFullscreenEditor());
       document.getElementById("btn-reset-controls").addEventListener("click", () => {
         appState.controls = structuredClone(DEFAULT_STATE.controls);
         appState.controls.touch_custom = false;
         renderControlsStage();
+        if (window.AndroidBridge?.saveSettings) {
+          window.AndroidBridge.saveSettings(JSON.stringify(appState));
+        }
         showToast("Layout de controles restaurado");
       });
       document.getElementById("slider-ctrl-scale").addEventListener("input", e => {
         appState.controls.touch_scale = Number(e.target.value);
         document.getElementById("val-ctrl-scale").textContent = `${e.target.value}%`;
-        stage.style.setProperty("--vctrl-scale", (appState.controls.touch_scale / 100).toFixed(2));
       });
       document.getElementById("slider-ctrl-opacity").addEventListener("input", e => {
         appState.controls.touch_opacity = Number(e.target.value);
         document.getElementById("val-ctrl-opacity").textContent = `${e.target.value}%`;
-        stage.style.setProperty("--vctrl-opacity", (appState.controls.touch_opacity / 100).toFixed(2));
       });
       document.getElementById("toggle-free-cam").addEventListener("change", e => appState.controls.free_camera = e.target.checked);
       document.getElementById("toggle-invert-y").addEventListener("change", e => appState.controls.camera_invert_y = e.target.checked);

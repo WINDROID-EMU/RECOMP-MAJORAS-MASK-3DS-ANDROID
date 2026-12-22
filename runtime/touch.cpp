@@ -48,6 +48,7 @@ bool edit_mode;
 int drag_slot = -1;            // 0..12 in g_settings.touch_pos, or 100 = size slider, 101 = opacity slider
 SDL_FingerID drag_finger = 0;
 float drag_ox, drag_oy;
+float guide_x = -1.0f, guide_y = -1.0f;  // active magnetic alignment guides while dragging in edit_mode
 SDL_FRect ed_size_bar, ed_op_bar, ed_done_btn, ed_reset_btn;  // editor panel controls in points
 
 // Map a Control to its saved slot index (0..12), or -1 if not draggable
@@ -76,8 +77,19 @@ int control_slot(const Control &c) {
 
 void move_slot_to(int slot, float cx, float cy) {
     const float sx = laid_safe.x, sy = laid_safe.y, sw = laid_safe.w, sh = laid_safe.h;
-    cx = std::clamp(cx, sx + 12.0f, sx + sw - 12.0f);
-    cy = std::clamp(cy, sy + 12.0f, sy + sh - 12.0f);
+    float hw = 12.0f, hh = 12.0f;
+    if (slot == 12) {
+        hw = hh = std::max(12.0f, dpad_r * 0.85f);
+    } else {
+        for (const Control &c : controls)
+            if (control_slot(c) == slot) {
+                hw = std::max(12.0f, c.r.w * 0.5f);
+                hh = std::max(12.0f, c.r.h * 0.5f);
+                break;
+            }
+    }
+    cx = std::clamp(cx, sx + hw, sx + std::max(hw, sw - hw));
+    cy = std::clamp(cy, sy + hh, sy + std::max(hh, sh - hh));
     if (slot == 12) {
         const float dx = cx - dpad_x, dy = cy - dpad_y;
         dpad_x = cx;
@@ -542,12 +554,41 @@ bool handle_event(const SDL_Event &ev) {
             return true;
         }
         if (ev.type == SDL_EVENT_FINGER_MOTION && drag_slot >= 0 && id == drag_finger) {
-            if (drag_slot == 100 || drag_slot == 101) apply_slider(drag_slot, x);
-            else move_slot_to(drag_slot, x + drag_ox, y + drag_oy);
+            if (drag_slot == 100 || drag_slot == 101) {
+                apply_slider(drag_slot, x);
+            } else {
+                const float sx = laid_safe.x, sy = laid_safe.y, sw = laid_safe.w, sh = laid_safe.h;
+                float nx = x + drag_ox, ny = y + drag_oy;
+                // Snap gently to the 20x10 alignment grid
+                const float gx = sw / 20.0f, gy = sh / 10.0f;
+                const float snap_x = sx + std::round((nx - sx) / gx) * gx;
+                const float snap_y = sy + std::round((ny - sy) / gy) * gy;
+                const float grid_tol = 6.0f;
+                guide_x = -1.0f;
+                guide_y = -1.0f;
+                if (std::fabs(nx - snap_x) <= grid_tol) { nx = snap_x; guide_x = snap_x; }
+                if (std::fabs(ny - snap_y) <= grid_tol) { ny = snap_y; guide_y = snap_y; }
+                // Magnetic alignment with other controls & screen center
+                const float align_tol = 10.0f;
+                const float mid_x = sx + sw * 0.5f, mid_y = sy + sh * 0.5f;
+                if (std::fabs(nx - mid_x) <= align_tol) { nx = mid_x; guide_x = mid_x; }
+                if (std::fabs(ny - mid_y) <= align_tol) { ny = mid_y; guide_y = mid_y; }
+                for (const Control &o : controls) {
+                    const int os = control_slot(o);
+                    if (os < 0 || os == drag_slot) continue;
+                    const float ox = (os == 12) ? dpad_x : (o.r.x + o.r.w * 0.5f);
+                    const float oy = (os == 12) ? dpad_y : (o.r.y + o.r.h * 0.5f);
+                    if (std::fabs(nx - ox) <= align_tol) { nx = ox; guide_x = ox; }
+                    if (std::fabs(ny - oy) <= align_tol) { ny = oy; guide_y = oy; }
+                }
+                move_slot_to(drag_slot, nx, ny);
+            }
             return true;
         }
         if ((ev.type == SDL_EVENT_FINGER_UP || ev.type == SDL_EVENT_FINGER_CANCELED) && id == drag_finger) {
             drag_slot = -1;
+            guide_x = -1.0f;
+            guide_y = -1.0f;
             return true;
         }
         return true;
@@ -776,6 +817,33 @@ void draw() {
     }
     if (wf_landscape) draw_windroid_dpad(d, held, sf, opa);
     if (edit_mode) {
+        // Subtle alignment grid over the game screen so Windroid controls are easy to line up
+        const float gx0 = laid_safe.x * d, gy0 = laid_safe.y * d, gw = laid_safe.w * d, gh = laid_safe.h * d;
+        const SDL_FColor grid_col{0.22f, 0.74f, 0.97f, 0.20f}, center_col{0.22f, 0.74f, 0.97f, 0.45f};
+        SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
+        for (int i = 1; i < 20; i++) {
+            const float x = gx0 + gw * (i / 20.0f);
+            const bool is_mid = (i == 10);
+            const SDL_FColor c = is_mid ? center_col : grid_col;
+            SDL_SetRenderDrawColorFloat(ren, c.r, c.g, c.b, c.a);
+            SDL_RenderLine(ren, x, gy0, x, gy0 + gh);
+        }
+        for (int i = 1; i < 10; i++) {
+            const float y = gy0 + gh * (i / 10.0f);
+            const bool is_mid = (i == 5);
+            const SDL_FColor c = is_mid ? center_col : grid_col;
+            SDL_SetRenderDrawColorFloat(ren, c.r, c.g, c.b, c.a);
+            SDL_RenderLine(ren, gx0, y, gx0 + gw, y);
+        }
+        // Highlighted magnetic alignment guide lines while dragging
+        if (guide_x >= 0.0f) {
+            SDL_SetRenderDrawColorFloat(ren, 0.22f, 0.85f, 1.0f, 0.95f);
+            SDL_RenderLine(ren, guide_x * d, gy0, guide_x * d, gy0 + gh);
+        }
+        if (guide_y >= 0.0f) {
+            SDL_SetRenderDrawColorFloat(ren, 0.22f, 0.85f, 1.0f, 0.95f);
+            SDL_RenderLine(ren, gx0, guide_y * d, gx0 + gw, guide_y * d);
+        }
         const SDL_FColor hl{1.0f, 0.84f, 0.0f, 0.85f}, hl_fill{1.0f, 0.84f, 0.0f, 0.12f};
         for (const Control &c : controls) {
             const int slot = control_slot(c);
@@ -793,39 +861,39 @@ void draw() {
         }
         // Compact editor panel with two seekbars (Size & Opacity) + Reset / Done
         const float sx = laid_safe.x, sy = laid_safe.y, sw = laid_safe.w;
-        const float pw = std::min(sw - 40.0f, 440.0f), ph = 300.0f;
-        const float px0 = sx + (sw - pw) * 0.5f, py0 = sy + 12.0f;
+        const float pw = std::min(sw - 32.0f, 360.0f), ph = 112.0f;
+        const float px0 = sx + (sw - pw) * 0.5f, py0 = sy + 10.0f;
         const SDL_FRect panel{px0 * d, py0 * d, pw * d, ph * d};
-        fill(panel, 12.0f * d, {0.06f, 0.06f, 0.08f, 0.88f});
-        stroke(panel, 12.0f * d, std::max(1.2f, 1.8f * d), hl);
+        fill(panel, 10.0f * d, {0.06f, 0.06f, 0.08f, 0.90f});
+        stroke(panel, 10.0f * d, std::max(1.2f, 1.8f * d), hl);
 
         auto draw_seekbar = [&](const SDL_FRect &bar_pt, float frac, const char *txt) {
-            const text::Texture &tl = label(txt, std::round(12.0f * d));
+            const text::Texture &tl = label(txt, std::round(11.0f * d));
             if (tl.tex) {
-                const SDL_FRect at{std::round(bar_pt.x * d), std::round((bar_pt.y - 17.0f) * d), (float)tl.w, (float)tl.h};
+                const SDL_FRect at{std::round(bar_pt.x * d), std::round((bar_pt.y - 16.0f) * d), (float)tl.w, (float)tl.h};
                 SDL_RenderTexture(ren, tl.tex, nullptr, &at);
             }
             const SDL_FRect tr{bar_pt.x * d, bar_pt.y * d, bar_pt.w * d, bar_pt.h * d};
             fill(tr, tr.h * 0.5f, {0.25f, 0.26f, 0.30f, 0.95f});
             const SDL_FRect fl{tr.x, tr.y, std::max(tr.h, tr.w * frac), tr.h};
             fill(fl, tr.h * 0.5f, {1.0f, 0.84f, 0.0f, 0.95f});
-            const float kr = 11.0f * d;
+            const float kr = 9.0f * d;
             const SDL_FRect kn{tr.x + tr.w * frac - kr, tr.y + tr.h * 0.5f - kr, kr * 2.0f, kr * 2.0f};
             fill(kn, kr, {1, 1, 1, 1});
-            stroke(kn, kr, std::max(1.2f, 1.8f * d), hl);
+            stroke(kn, kr, std::max(1.2f, 1.6f * d), hl);
         };
 
-        const float bar_w = pw - 130.0f, bar_h = 32.0f;
-        ed_size_bar = {px0 + 18.0f, py0 + 60.0f, bar_w, bar_h};
-        ed_op_bar = {px0 + 18.0f, py0 + 176.0f, bar_w, bar_h};
+        const float bar_w = pw - 118.0f, bar_h = 16.0f;
+        ed_size_bar = {px0 + 16.0f, py0 + 28.0f, bar_w, bar_h};
+        ed_op_bar = {px0 + 16.0f, py0 + 76.0f, bar_w, bar_h};
         char s_txt[32], o_txt[32];
         snprintf(s_txt, sizeof s_txt, "Size: %d%%", g_settings.touch_scale);
         snprintf(o_txt, sizeof o_txt, "Opacity: %d%%", g_settings.touch_opacity);
         draw_seekbar(ed_size_bar, (g_settings.touch_scale - 50.0f) / 130.0f, s_txt);
         draw_seekbar(ed_op_bar, (g_settings.touch_opacity - 15.0f) / 85.0f, o_txt);
 
-        ed_reset_btn = {px0 + pw - 96.0f, py0 + 18.0f, 80.0f, 34.0f};
-        ed_done_btn = {px0 + pw - 96.0f, py0 + 62.0f, 80.0f, 34.0f};
+        ed_reset_btn = {px0 + pw - 90.0f, py0 + 16.0f, 76.0f, 34.0f};
+        ed_done_btn = {px0 + pw - 90.0f, py0 + 60.0f, 76.0f, 34.0f};
         auto draw_btn = [&](const SDL_FRect &b_pt, SDL_FColor bg, const char *txt) {
             const SDL_FRect br{b_pt.x * d, b_pt.y * d, b_pt.w * d, b_pt.h * d};
             fill(br, br.h * 0.5f, bg);

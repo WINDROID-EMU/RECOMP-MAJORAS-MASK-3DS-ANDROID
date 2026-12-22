@@ -186,6 +186,8 @@ public class SettingsActivity extends Activity {
                     autoPutPos(pos, "zl", tp[5]);
                     autoPutPos(pos, "r", tp[6]);
                     autoPutPos(pos, "zr", tp[7]);
+                    autoPutPos(pos, "start", tp[8]);
+                    autoPutPos(pos, "select", tp[9]);
                     autoPutPos(pos, "cpad", tp[10]);
                     autoPutPos(pos, "cstick", tp[11]);
                     autoPutPos(pos, "dpad", tp[12]);
@@ -293,15 +295,18 @@ public class SettingsActivity extends Activity {
                         savePosPair(kv, pos, "zl", 5);
                         savePosPair(kv, pos, "r", 6);
                         savePosPair(kv, pos, "zr", 7);
+                        savePosPair(kv, pos, "start", 8);
+                        savePosPair(kv, pos, "select", 9);
                         savePosPair(kv, pos, "cpad", 10);
                         savePosPair(kv, pos, "cstick", 11);
                         savePosPair(kv, pos, "dpad", 12);
                         if (pos.has("abxy")) {
                             JSONArray arr = pos.getJSONArray("abxy");
-                            int ncx = (int) Math.round(arr.optDouble(0, 88) * 10.0);
-                            int ncy = (int) Math.round(arr.optDouble(1, 68) * 10.0);
-                            // Preserve diamond offsets around center (A bottom, B right, X top, Y left)
-                            int[][] defOff = { {0, 160}, {65, 0}, {0, -160}, {-65, 0} };
+                            int ncx = (int) Math.round(arr.optDouble(0, 86.0) * 10.0);
+                            int ncy = (int) Math.round(arr.optDouble(1, 68.1) * 10.0);
+                            // Exact offsets matching runtime/touch.cpp (2400x1080 canvas):
+                            // A=(0,+175), B=(+140,0), X=(0,-175), Y=(-140,0) -> (0..1000)
+                            int[][] defOff = { {0, 162}, {58, 0}, {0, -162}, {-58, 0} };
                             for (int i = 0; i < 4; i++) {
                                 int px = Math.max(0, Math.min(1000, ncx + defOff[i][0]));
                                 int py = Math.max(0, Math.min(1000, ncy + defOff[i][1]));
@@ -359,6 +364,14 @@ public class SettingsActivity extends Activity {
                 .remove(LauncherActivity.KEY_DRIVER_LIB)
                 .putString(LauncherActivity.KEY_DRIVER_LABEL, "Sistema")
                 .apply();
+        }
+
+        @JavascriptInterface
+        public boolean openInGameTouchEditor() {
+            if (!MainActivity.isInGame) return false;
+            MainActivity.requestTouchEditor = true;
+            runOnUiThread(SettingsActivity.this::finish);
+            return true;
         }
 
         @JavascriptInterface

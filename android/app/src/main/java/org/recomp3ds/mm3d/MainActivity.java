@@ -13,9 +13,12 @@ import org.libsdl.app.SDLActivity;
 
 public class MainActivity extends SDLActivity {
     private static final String TAG = "turnip_loader";
+    public static volatile boolean isInGame = false;
+    public static volatile boolean requestTouchEditor = false;
     private volatile boolean pendingSettingsReload = false;
 
     private static native void nativeReloadSettings();
+    private static native void nativeOpenTouchEditor();
 
     public void openSettings() {
         pendingSettingsReload = true;
@@ -193,6 +196,7 @@ public class MainActivity extends SDLActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        isInGame = true;
         // Mantém a rotação baseada no sensor do aparelho (landscape) ao voltar do app em segundo plano
         setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
         applyImmersiveFullscreen();
@@ -203,6 +207,19 @@ public class MainActivity extends SDLActivity {
             } catch (UnsatisfiedLinkError ignored) {
             }
         }
+        if (requestTouchEditor) {
+            requestTouchEditor = false;
+            try {
+                nativeOpenTouchEditor();
+            } catch (UnsatisfiedLinkError ignored) {
+            }
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        isInGame = false;
+        super.onDestroy();
     }
 
     @Override
