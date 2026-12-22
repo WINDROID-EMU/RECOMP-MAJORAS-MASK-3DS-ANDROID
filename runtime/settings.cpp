@@ -78,8 +78,9 @@ void settings_load() {
     }
     num("hud_scale", s.hud_scale);
     num("hud_opacity", s.hud_opacity);
+    num("hud_map", s.hud_map);
     num("hud_custom", s.hud_custom);
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 5; i++) {
         char key[32];
         snprintf(key, sizeof key, "hud_pos_%d", i);
         auto it = kv.find(key);
@@ -125,8 +126,9 @@ void settings_save() {
     for (int i = 0; i < 13; i++)
         f << "\ntouch_pos_" << i << "=" << s.touch_pos[i][0] << ',' << s.touch_pos[i][1];
     f << "\nhud_scale=" << s.hud_scale << "\nhud_opacity=" << s.hud_opacity
+      << "\nhud_map=" << s.hud_map
       << "\nhud_custom=" << s.hud_custom;
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; i < 5; i++)
         f << "\nhud_pos_" << i << "=" << s.hud_pos[i][0] << ',' << s.hud_pos[i][1];
     f << "\n";
 }

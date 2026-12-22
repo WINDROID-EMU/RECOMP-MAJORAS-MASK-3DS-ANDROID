@@ -4,10 +4,13 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.ClipDrawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -15,6 +18,8 @@ import android.os.Environment;
 import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
+import android.text.InputType;
+import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -22,36 +27,59 @@ import android.view.ViewGroup;
 import android.view.animation.AlphaAnimation;
 import android.view.animation.Animation;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import org.apache.commons.compress.archivers.sevenz.SevenZArchiveEntry;
+import org.apache.commons.compress.archivers.sevenz.SevenZFile;
+
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.Locale;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
 public class LauncherActivity extends Activity {
+    private static final String TAG = "LauncherActivity";
     public static final String PREFS_NAME = "mm3d_prefs";
     public static final String KEY_DRIVER_LIB = "turnip_driver_lib";
     public static final String KEY_DRIVER_DISABLED = "turnip_driver_disabled";
     public static final String KEY_DRIVER_LABEL = "turnip_driver_label";
+    public static final String KEY_ROM_URL = "rom_download_url";
+    // Link direto de download (.7z com os dados do jogo) - MediaFire
+    public static final String DEFAULT_ROM_URL =
+        "https://download1591.mediafire.com/lqiqpp5hngoghUfe6tTU_MXUne34bu9tr_jYDIV6F5bW8PSY47vKrku36VMNw9hye33NVdpIhGkcflluq6CWGooi568CJ-vREXOe8c1-IDRnlzSod-F1CGEavZ99RBpUhFele1xPuG_EODK4ch2e1RxUkSdSor6kaw5z4uzJMHXSxus/2hx4t2706r7vp94/MM3D.7z";
 
     private static final int REQ_PICK_DRIVER = 1001;
     private static final int REQ_PICK_GAME_DIR = 1002;
     private static final int REQ_MANAGE_STORAGE = 1003;
+    private static final int REQ_PICK_ROM_ARCHIVE = 1004;
+    private static final int REQ_LEGACY_STORAGE = 1005;
 
     private TextView statusGame;
     private TextView statusDriver;
     private TextView statusShaders;
     private TextView statusPerm;
+    private TextView tapPrompt;
+    private LinearLayout progressBox;
+    private ProgressBar progressBar;
+    private TextView progressText;
     private Button btnPerm;
     private SharedPreferences prefs;
+    private volatile boolean isBusy = false;
+    private boolean pendingAutoSetup = false;
+    private boolean permRequestedOnce = false;
 
     private int dp(int v) {
         return (int) TypedValue.applyDimension(
@@ -188,7 +216,11 @@ public class LauncherActivity extends Activity {
         root.setClickable(true);
         root.setOnClickListener(v -> launchGame());
 
-        // Top-right gear button opening the settings dialog
+        // Top-right button bar: Settings gear only
+        LinearLayout topButtons = new LinearLayout(this);
+        topButtons.setOrientation(LinearLayout.HORIZONTAL);
+        topButtons.setGravity(Gravity.CENTER_VERTICAL);
+
         TextView gearBtn = new TextView(this);
         gearBtn.setText("⚙");
         gearBtn.setTextColor(Color.WHITE);
@@ -201,13 +233,53 @@ public class LauncherActivity extends Activity {
             openSettingsDialog();
             return true;
         });
-        FrameLayout.LayoutParams glp = new FrameLayout.LayoutParams(dp(48), dp(48), Gravity.TOP | Gravity.END);
+        topButtons.addView(gearBtn, new LinearLayout.LayoutParams(dp(48), dp(48)));
+
+        FrameLayout.LayoutParams glp = new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP | Gravity.END);
         glp.topMargin = dp(18);
         glp.rightMargin = dp(20);
-        root.addView(gearBtn, glp);
+        root.addView(topButtons, glp);
+
+        // Download / extraction progress bar overlay (bottom-center)
+        progressBox = new LinearLayout(this);
+        progressBox.setOrientation(LinearLayout.VERTICAL);
+        progressBox.setGravity(Gravity.CENTER_HORIZONTAL);
+        progressBox.setBackground(roundRect(0xCC1B1126, 12, 0x88C084FC, 1));
+        progressBox.setPadding(dp(18), dp(12), dp(18), dp(12));
+        progressBox.setVisibility(View.GONE);
+
+        progressText = new TextView(this);
+        progressText.setText("Preparando...");
+        progressText.setTextColor(Color.WHITE);
+        progressText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        progressText.setTypeface(Typeface.DEFAULT_BOLD);
+        progressText.setGravity(Gravity.CENTER);
+        progressBox.addView(progressText);
+
+        progressBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        progressBar.setMax(100);
+        progressBar.setProgress(0);
+        GradientDrawable trackBg = roundRect(0x66000000, 6, 0x44FFFFFF, 1);
+        GradientDrawable fillBg = roundRect(0xFFA855F7, 6, 0, 0);
+        ClipDrawable clip = new ClipDrawable(fillBg, Gravity.START, ClipDrawable.HORIZONTAL);
+        LayerDrawable ld = new LayerDrawable(new android.graphics.drawable.Drawable[] { trackBg, clip });
+        ld.setId(0, android.R.id.background);
+        ld.setId(1, android.R.id.progress);
+        progressBar.setProgressDrawable(ld);
+        LinearLayout.LayoutParams pblp = new LinearLayout.LayoutParams(dp(340), dp(12));
+        pblp.topMargin = dp(8);
+        progressBox.addView(progressBar, pblp);
+
+        FrameLayout.LayoutParams boxLp = new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        boxLp.bottomMargin = dp(24);
+        root.addView(progressBox, boxLp);
 
         // Blinking "TOQUE NA TELA" prompt at bottom-center
-        TextView tapPrompt = new TextView(this);
+        tapPrompt = new TextView(this);
         tapPrompt.setText("TOQUE NA TELA");
         tapPrompt.setTextColor(Color.WHITE);
         tapPrompt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
@@ -227,6 +299,16 @@ public class LauncherActivity extends Activity {
 
         setContentView(root);
         refreshStatus();
+
+        // First launch without game data: request storage permission automatically
+        if (!hasGameData()) {
+            pendingAutoSetup = true;
+            if (!hasAllFilesPermission() && !permRequestedOnce) {
+                permRequestedOnce = true;
+                Toast.makeText(this, "Libere o acesso ao gerenciamento de arquivos para configurar os dados do jogo.", Toast.LENGTH_LONG).show();
+                requestManageStorage();
+            }
+        }
     }
 
     private void openSettingsDialog() {
@@ -314,6 +396,10 @@ public class LauncherActivity extends Activity {
         super.onResume();
         applyImmersiveFullscreen();
         refreshStatus();
+        if (pendingAutoSetup && !isBusy && !hasGameData() && hasAllFilesPermission()) {
+            pendingAutoSetup = false;
+            startDownloadFromUrl(DEFAULT_ROM_URL);
+        }
     }
 
     @Override
@@ -322,11 +408,17 @@ public class LauncherActivity extends Activity {
         if (hasFocus) applyImmersiveFullscreen();
     }
 
+    private boolean hasGameData() {
+        File g = gameDir();
+        return new File(g, "exheader.bin").isFile() && new File(g, "code.bin").isFile();
+    }
+
     private boolean hasAllFilesPermission() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             return Environment.isExternalStorageManager();
         }
-        return true;
+        return checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+            && checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
     }
 
     private File gameDir() {
@@ -334,10 +426,440 @@ public class LauncherActivity extends Activity {
         return new File(ext != null ? ext : getFilesDir(), "game");
     }
 
+    private void setProgressUi(boolean active, boolean indeterminate, int percent, String message) {
+        runOnUiThread(() -> {
+            if (active) {
+                progressBox.setVisibility(View.VISIBLE);
+                tapPrompt.clearAnimation();
+                tapPrompt.setVisibility(View.GONE);
+                progressBar.setIndeterminate(indeterminate);
+                if (!indeterminate) progressBar.setProgress(Math.max(0, Math.min(100, percent)));
+                progressText.setText(message);
+            } else {
+                progressBox.setVisibility(View.GONE);
+                tapPrompt.setVisibility(View.VISIBLE);
+                refreshStatus();
+            }
+        });
+    }
+
+    private String formatBytes(long bytes) {
+        if (bytes < 1024) return bytes + " B";
+        double kb = bytes / 1024.0;
+        if (kb < 1024) return String.format(Locale.US, "%.1f KB", kb);
+        double mb = kb / 1024.0;
+        if (mb < 1024) return String.format(Locale.US, "%.1f MB", mb);
+        return String.format(Locale.US, "%.2f GB", mb / 1024.0);
+    }
+
+    private void openDownloadDialog() {
+        AlertDialog.Builder builder = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(roundRect(0xF01B1126, 16, 0x66C084FC, 1));
+        box.setPadding(dp(18), dp(16), dp(18), dp(12));
+
+        TextView title = new TextView(this);
+        title.setText("Dados do Jogo (.7z / .zip)");
+        title.setTextColor(Color.WHITE);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        box.addView(title);
+
+        TextView desc = new TextView(this);
+        desc.setText("Informe a URL direta do seu arquivo .7z/.zip ou selecione um arquivo local no aparelho. A pasta MMD3D será extraída automaticamente.");
+        desc.setTextColor(0xFFD8CBE8);
+        desc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        dlp.topMargin = dp(6);
+        dlp.bottomMargin = dp(10);
+        desc.setLayoutParams(dlp);
+        box.addView(desc);
+
+        EditText urlInput = new EditText(this);
+        urlInput.setHint("https://seu-servidor/arquivo.7z");
+        urlInput.setHintTextColor(0x88D8CBE8);
+        urlInput.setTextColor(Color.WHITE);
+        urlInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        urlInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        urlInput.setSingleLine(true);
+        urlInput.setBackground(roundRect(0x66000000, 8, 0x55C084FC, 1));
+        urlInput.setPadding(dp(12), dp(10), dp(12), dp(10));
+        String savedUrl = prefs.getString(KEY_ROM_URL, "").trim();
+        if (savedUrl.isEmpty()) {
+            savedUrl = DEFAULT_ROM_URL;
+        }
+        urlInput.setText(savedUrl);
+        LinearLayout.LayoutParams ulp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ulp.bottomMargin = dp(12);
+        urlInput.setLayoutParams(ulp);
+        box.addView(urlInput);
+
+        AlertDialog dialog = builder.setView(box).create();
+        if (dialog.getWindow() != null) {
+            dialog.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
+        }
+
+        Button btnDownload = makeButton("Baixar e extrair da URL", 0xFF7C3AED, Color.WHITE);
+        btnDownload.setOnClickListener(v -> {
+            String url = urlInput.getText().toString().trim();
+            if (!url.startsWith("http://") && !url.startsWith("https://")) {
+                Toast.makeText(this, "Informe uma URL válida (http:// ou https://)", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            prefs.edit().putString(KEY_ROM_URL, url).apply();
+            dialog.dismiss();
+            startDownloadFromUrl(url);
+        });
+        box.addView(btnDownload);
+
+        // Botão para links que não são download direto (ex: Proton Drive, Google Drive web)
+        Button btnOpenBrowser = makeButton("Abrir link no navegador", 0xFF312144, Color.WHITE);
+        btnOpenBrowser.setOnClickListener(v -> {
+            String url = urlInput.getText().toString().trim();
+            if (!url.startsWith("http://") && !url.startsWith("https://")) {
+                Toast.makeText(this, "Informe uma URL válida (http:// ou https://)", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            prefs.edit().putString(KEY_ROM_URL, url).apply();
+            dialog.dismiss();
+            openUrlInBrowser(url);
+        });
+        box.addView(btnOpenBrowser);
+
+        Button btnLocal = makeButton("Escolher arquivo .7z / .zip local", 0xFF312144, Color.WHITE);
+        btnLocal.setOnClickListener(v -> {
+            dialog.dismiss();
+            pickRomArchive();
+        });
+        box.addView(btnLocal);
+
+        Button btnCancel = makeButton("Fechar", 0xFF241833, 0xFFD8CBE8);
+        btnCancel.setOnClickListener(v -> dialog.dismiss());
+        box.addView(btnCancel);
+
+        dialog.setOnDismissListener(d -> applyImmersiveFullscreen());
+        dialog.show();
+    }
+
+    private void pickRomArchive() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        startActivityForResult(i, REQ_PICK_ROM_ARCHIVE);
+    }
+
+    private String normalizeDownloadUrl(String raw) {
+        String u = raw.trim();
+        // Convert Google Drive share links (file/d/<ID>/view) to direct download URL
+        java.util.regex.Matcher m = java.util.regex.Pattern
+            .compile("https?://drive\\.google\\.com/file/d/([a-zA-Z0-9_-]+)")
+            .matcher(u);
+        if (m.find()) {
+            return "https://drive.usercontent.google.com/download?id=" + m.group(1) + "&export=download&confirm=t";
+        }
+        return u;
+    }
+
+    private void startDownloadFromUrl(String rawUrl) {
+        if (isBusy) return;
+        isBusy = true;
+        String finalUrl = normalizeDownloadUrl(rawUrl);
+        Log.d(TAG, "Iniciando download: URL=" + finalUrl);
+        setProgressUi(true, true, 0, "Conectando ao servidor...");
+
+        new Thread(() -> {
+            File tmpArchive = new File(getCacheDir(), finalUrl.toLowerCase(Locale.US).contains(".zip") ? "rom_download.zip" : "rom_download.7z");
+            try {
+                Log.d(TAG, "Arquivo temporário: " + tmpArchive.getAbsolutePath());
+                if (tmpArchive.exists()) tmpArchive.delete();
+                String currentUrl = finalUrl;
+                HttpURLConnection conn = null;
+                for (int redirects = 0; redirects < 6; redirects++) {
+                    Log.d(TAG, "Tentativa de conexão (" + (redirects + 1) + "/6): " + currentUrl);
+                    conn = (HttpURLConnection) new URL(currentUrl).openConnection();
+                    conn.setInstanceFollowRedirects(false);
+                    conn.setConnectTimeout(20000);
+                    conn.setReadTimeout(30000);
+                    conn.setRequestProperty("User-Agent", "MM3D-Recomp-Android");
+                    conn.setRequestProperty("Accept", "*/*");
+                    int code = conn.getResponseCode();
+                    Log.d(TAG, "Resposta HTTP: " + code + " para " + currentUrl);
+                    if (code == HttpURLConnection.HTTP_MOVED_PERM || code == HttpURLConnection.HTTP_MOVED_TEMP
+                        || code == HttpURLConnection.HTTP_SEE_OTHER || code == 307 || code == 308) {
+                        String loc = conn.getHeaderField("Location");
+                        conn.disconnect();
+                        if (loc == null || loc.isEmpty()) throw new Exception("Redirecionamento inválido");
+                        currentUrl = new URL(new URL(currentUrl), loc).toString();
+                        Log.d(TAG, "Seguindo redirecionamento para: " + currentUrl);
+                        continue;
+                    }
+                    if (code < 200 || code >= 300) {
+                        throw new Exception("HTTP " + code);
+                    }
+                    break;
+                }
+                if (conn == null) throw new Exception("Falha ao conectar");
+
+                String contentType = conn.getContentType();
+                Log.d(TAG, "Content-Type: " + contentType);
+                if (contentType != null && contentType.toLowerCase(Locale.US).contains("text/html")) {
+                    conn.disconnect();
+                    throw new Exception("HTML_DETECTED");
+                }
+
+                long total = conn.getContentLengthLong();
+                Log.d(TAG, "Content-Length: " + total);
+                long downloaded = 0;
+                long lastUi = 0;
+                try (InputStream in = conn.getInputStream();
+                     OutputStream out = new FileOutputStream(tmpArchive)) {
+                    byte[] buf = new byte[64 * 1024];
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        out.write(buf, 0, n);
+                        downloaded += n;
+                        long now = System.currentTimeMillis();
+                        if (now - lastUi >= 120) {
+                            lastUi = now;
+                            if (total > 0) {
+                                int pct = (int) ((downloaded * 100L) / total);
+                                setProgressUi(true, false, pct,
+                                    "Baixando... " + pct + "% (" + formatBytes(downloaded) + " / " + formatBytes(total) + ")");
+                            } else {
+                                setProgressUi(true, true, 0, "Baixando... " + formatBytes(downloaded));
+                            }
+                        }
+                    }
+                } finally {
+                    conn.disconnect();
+                }
+                Log.d(TAG, "Download concluído: " + downloaded + " bytes");
+
+                extractArchiveAndInstall(tmpArchive);
+            } catch (Exception e) {
+                if (tmpArchive.exists()) tmpArchive.delete();
+                isBusy = false;
+                setProgressUi(false, false, 0, "");
+                String msg = e.getMessage();
+                Log.e(TAG, "Download falhou: URL=" + finalUrl, e);
+                if ("HTML_DETECTED".equals(msg)) {
+                    runOnUiThread(() -> {
+                        new AlertDialog.Builder(LauncherActivity.this)
+                            .setTitle("Link não é um download direto")
+                            .setMessage("Este link abre uma página da web (não um arquivo .7z/.zip direto).\n\nDeseja abri-lo no navegador para baixar manualmente?")
+                            .setPositiveButton("Abrir no navegador", (d, which) -> openUrlInBrowser(finalUrl))
+                            .setNegativeButton("Fechar", null)
+                            .show();
+                    });
+                } else {
+                    runOnUiThread(() -> Toast.makeText(this, "Erro no download: " + msg, Toast.LENGTH_LONG).show());
+                }
+            }
+        }).start();
+    }
+
+    private void openUrlInBrowser(String url) {
+        try {
+            Intent i = new Intent(Intent.ACTION_VIEW);
+            i.setData(Uri.parse(url));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+        } catch (Exception e) {
+            Log.e(TAG, "Não foi possível abrir o navegador", e);
+            runOnUiThread(() -> Toast.makeText(this, "Não foi possível abrir o navegador: " + e.getMessage(), Toast.LENGTH_LONG).show());
+        }
+    }
+
+    private void importArchiveFromUri(Uri uri) {
+        if (isBusy) return;
+        isBusy = true;
+        String name = queryDisplayName(uri).toLowerCase(Locale.US);
+        File tmpArchive = new File(getCacheDir(), name.endsWith(".zip") ? "rom_import.zip" : "rom_import.7z");
+        setProgressUi(true, true, 0, "Copiando arquivo selecionado...");
+        new Thread(() -> {
+            try {
+                try (InputStream in = getContentResolver().openInputStream(uri)) {
+                    if (in == null) throw new Exception("Não foi possível abrir o arquivo");
+                    copyStream(in, tmpArchive);
+                }
+                extractArchiveAndInstall(tmpArchive);
+            } catch (Exception e) {
+                if (tmpArchive.exists()) tmpArchive.delete();
+                isBusy = false;
+                setProgressUi(false, false, 0, "");
+                Log.e(TAG, "Erro ao importar arquivo: uri=" + uri, e);
+                runOnUiThread(() -> Toast.makeText(this, "Erro ao importar arquivo: " + e.getMessage(), Toast.LENGTH_LONG).show());
+            }
+        }).start();
+    }
+
+    private File safeExtractFile(File root, String entryName) throws Exception {
+        File out = new File(root, entryName);
+        String rootPath = root.getCanonicalPath() + File.separator;
+        if (!out.getCanonicalPath().startsWith(rootPath) && !out.getCanonicalPath().equals(root.getCanonicalPath())) {
+            throw new Exception("Caminho inválido no arquivo: " + entryName);
+        }
+        return out;
+    }
+
+    private void deleteRecursive(File f) {
+        if (f == null || !f.exists()) return;
+        if (f.isDirectory()) {
+            File[] children = f.listFiles();
+            if (children != null) {
+                for (File c : children) deleteRecursive(c);
+            }
+        }
+        f.delete();
+    }
+
+    private File findGameRoot(File dir) {
+        if (dir == null || !dir.isDirectory()) return null;
+        if (new File(dir, "exheader.bin").isFile() && new File(dir, "code.bin").isFile()) return dir;
+        File[] children = dir.listFiles();
+        if (children == null) return null;
+        for (File c : children) {
+            if (c.isDirectory() && (c.getName().equalsIgnoreCase("MMD3D") || c.getName().equalsIgnoreCase("mm3d"))) {
+                File found = findGameRoot(c);
+                if (found != null) return found;
+            }
+        }
+        for (File c : children) {
+            if (c.isDirectory()) {
+                File found = findGameRoot(c);
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+
+    private void copyDir(File src, File dst) throws Exception {
+        if (!dst.exists()) dst.mkdirs();
+        File[] children = src.listFiles();
+        if (children == null) return;
+        for (File c : children) {
+            File target = new File(dst, c.getName());
+            if (c.isDirectory()) {
+                copyDir(c, target);
+            } else {
+                try (InputStream in = new FileInputStream(c);
+                     OutputStream out = new FileOutputStream(target)) {
+                    byte[] buf = new byte[64 * 1024];
+                    int n;
+                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                }
+            }
+        }
+    }
+
+    private void extractArchiveAndInstall(File archive) throws Exception {
+        File stage = new File(getCacheDir(), "rom_extract");
+        deleteRecursive(stage);
+        stage.mkdirs();
+
+        try {
+            setProgressUi(true, true, 0, "Extraindo arquivos...");
+            boolean is7z = false;
+            try (FileInputStream fis = new FileInputStream(archive)) {
+                byte[] sig = new byte[6];
+                if (fis.read(sig) == 6) {
+                    is7z = (sig[0] == '7' && sig[1] == 'z' && sig[2] == (byte) 0xBC && sig[3] == (byte) 0xAF);
+                }
+            }
+
+            if (is7z) {
+                try (SevenZFile sevenZ = SevenZFile.builder().setFile(archive).get()) {
+                    long totalBytes = 0;
+                    for (SevenZArchiveEntry e : sevenZ.getEntries()) {
+                        if (!e.isDirectory() && e.getSize() > 0) totalBytes += e.getSize();
+                    }
+                    long extracted = 0;
+                    long lastUi = 0;
+                    SevenZArchiveEntry entry;
+                    byte[] buf = new byte[64 * 1024];
+                    while ((entry = sevenZ.getNextEntry()) != null) {
+                        File out = safeExtractFile(stage, entry.getName());
+                        if (entry.isDirectory()) {
+                            out.mkdirs();
+                            continue;
+                        }
+                        File parent = out.getParentFile();
+                        if (parent != null && !parent.exists()) parent.mkdirs();
+                        try (OutputStream fos = new FileOutputStream(out)) {
+                            int n;
+                            while ((n = sevenZ.read(buf)) > 0) {
+                                fos.write(buf, 0, n);
+                                extracted += n;
+                                long now = System.currentTimeMillis();
+                                if (totalBytes > 0 && now - lastUi >= 120) {
+                                    lastUi = now;
+                                    int pct = (int) ((extracted * 100L) / totalBytes);
+                                    setProgressUi(true, false, pct, "Extraindo... " + pct + "%");
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                try (InputStream raw = new FileInputStream(archive);
+                     ZipInputStream zin = new ZipInputStream(raw)) {
+                    ZipEntry ze;
+                    int count = 0;
+                    while ((ze = zin.getNextEntry()) != null) {
+                        File out = safeExtractFile(stage, ze.getName());
+                        if (ze.isDirectory()) {
+                            out.mkdirs();
+                        } else {
+                            File parent = out.getParentFile();
+                            if (parent != null && !parent.exists()) parent.mkdirs();
+                            copyStream(zin, out);
+                            count++;
+                            setProgressUi(true, true, 0, "Extraindo... (" + count + " arquivos)");
+                        }
+                        zin.closeEntry();
+                    }
+                }
+            }
+
+            File foundRoot = findGameRoot(stage);
+            if (foundRoot == null) {
+                throw new Exception("exheader.bin e code.bin não encontrados no arquivo extraído");
+            }
+
+            setProgressUi(true, true, 100, "Instalando pasta do jogo...");
+            File dst = gameDir();
+            deleteRecursive(dst);
+            copyDir(foundRoot, dst);
+
+            isBusy = false;
+            setProgressUi(false, false, 100, "");
+            runOnUiThread(() -> {
+                refreshStatus();
+                Toast.makeText(this, "Dados prontos! Toque na tela para jogar.", Toast.LENGTH_LONG).show();
+            });
+        } finally {
+            deleteRecursive(stage);
+            if (archive.exists()) archive.delete();
+        }
+    }
+
     private void refreshStatus() {
         File g = gameDir();
-        boolean hasGame = new File(g, "exheader.bin").isFile() && new File(g, "code.bin").isFile();
+        boolean hasGame = hasGameData();
         statusGame.setText("ROM: " + (hasGame ? "OK (data/mm3d)" : "Não encontrada"));
+        if (tapPrompt != null && !isBusy) {
+            tapPrompt.setText(hasGame ? "TOQUE NA TELA" : "TOQUE EM ↓ PARA CONFIGURAR");
+            if (tapPrompt.getAnimation() == null) {
+                AlphaAnimation blink = new AlphaAnimation(0.22f, 1.0f);
+                blink.setDuration(850);
+                blink.setRepeatMode(Animation.REVERSE);
+                blink.setRepeatCount(Animation.INFINITE);
+                tapPrompt.startAnimation(blink);
+            }
+        }
 
         boolean disabled = prefs.getBoolean(KEY_DRIVER_DISABLED, false);
         String lib = prefs.getString(KEY_DRIVER_LIB, "");
@@ -384,6 +906,11 @@ public class LauncherActivity extends Activity {
             } catch (Exception e) {
                 startActivityForResult(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION), REQ_MANAGE_STORAGE);
             }
+        } else {
+            requestPermissions(new String[] {
+                android.Manifest.permission.READ_EXTERNAL_STORAGE,
+                android.Manifest.permission.WRITE_EXTERNAL_STORAGE
+            }, REQ_LEGACY_STORAGE);
         }
     }
 
@@ -524,15 +1051,34 @@ public class LauncherActivity extends Activity {
             installDriverFromUri(data.getData());
         } else if (req == REQ_PICK_GAME_DIR && res == RESULT_OK && data != null && data.getData() != null) {
             importGameTree(data.getData());
+        } else if (req == REQ_PICK_ROM_ARCHIVE && res == RESULT_OK && data != null && data.getData() != null) {
+            importArchiveFromUri(data.getData());
         } else if (req == REQ_MANAGE_STORAGE) {
             refreshStatus();
         }
     }
 
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_LEGACY_STORAGE) {
+            refreshStatus();
+            if (pendingAutoSetup && !isBusy && !hasGameData() && hasAllFilesPermission()) {
+                pendingAutoSetup = false;
+                startDownloadFromUrl(DEFAULT_ROM_URL);
+            }
+        }
+    }
+
     private void launchGame() {
-        File g = gameDir();
-        if (!new File(g, "exheader.bin").isFile() || !new File(g, "code.bin").isFile()) {
-            Toast.makeText(this, "Dados do jogo não encontrados! Use 'Carregar Pasta do Jogo'.", Toast.LENGTH_LONG).show();
+        if (isBusy) return;
+        if (!hasGameData()) {
+            if (!hasAllFilesPermission()) {
+                pendingAutoSetup = true;
+                requestManageStorage();
+            } else {
+                startDownloadFromUrl(DEFAULT_ROM_URL);
+            }
             return;
         }
         startActivity(new Intent(this, MainActivity.class));

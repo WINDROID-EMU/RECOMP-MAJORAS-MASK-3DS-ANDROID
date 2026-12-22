@@ -191,11 +191,6 @@ std::vector<Row> rows(Page p) {
     Settings &s = g_settings;
     switch (p) {
     case MAIN:
-        r.push_back({"Resume", "", "", nullptr, [] { toggle(); }});
-        r.push_back({"Saves", "", "", nullptr, [] { push(SAVES); }});
-        r.push_back({"Clock", clock_text("%d %b %Y %H:%M"), "", nullptr, [] { push(CLOCK); }});
-        r.push_back({"Graphics", "", "", nullptr, [] { push(GRAPHICS); }});
-        r.push_back({"Speed & audio", "", "", nullptr, [] { push(SPEED); }});
         if (touch::enabled())
             r.push_back({"Edit controls layout", std::to_string(s.touch_scale) + "% / " + std::to_string(s.touch_opacity) + "%",
                          "Drag virtual controls, resize and change opacity.", nullptr, [] {
@@ -206,40 +201,12 @@ std::vector<Row> rows(Page p) {
                          }});
         if (g_game.program_id == 0x0004000000125600ull)
             r.push_back({"Edit HUD layout", std::to_string(s.hud_scale) + "% / " + std::to_string(s.hud_opacity) + "%",
-                         "Drag hearts, magic, rupees, and D-Pad HUD.", nullptr, [] {
+                         "Drag hearts, magic, rupees, D-Pad, and map HUD.", nullptr, [] {
                              settings_save();
                              touch::set_editing(false);
                              hud::set_editing(true);
                              toggle();
                          }});
-        if (!profile::stacks().kinds.empty())
-            r.push_back({"Stack items", onoff(s.stack_items),
-                         "Several of the same item share one pocket, as in New Horizons. Off: stacks go back to "
-                         "free pockets as room allows.",
-                         [&s](int) { s.stack_items = !s.stack_items; }});
-        if (freecam::configured()) {
-            r.push_back({"Free camera", onoff(s.free_camera),
-                         "The right stick turns the camera around Link. Z-targeting puts it back behind him.",
-                         [&s](int) { s.free_camera = !s.free_camera; }});
-            if (s.free_camera)
-                r.push_back({"Camera up/down", s.camera_invert_y ? "Inverted" : "Normal",
-                             s.camera_invert_y ? "Pushing the stick up looks down." : "Pushing the stick up looks up.",
-                             [&s](int) { s.camera_invert_y = !s.camera_invert_y; }});
-        }
-        if (restart_pending()) r.push_back({"Restart to apply the graphics changes", "", "", nullptr, [] { frontend_restart(); }});
-        r.push_back({"Restart game", "", "", nullptr, [] {
-                         confirm("Restart the game? Progress since its last save is lost.", [] { frontend_restart(); });
-                     }});
-#ifdef RECOMP_MODULES
-        r.push_back({"Choose another game", "", "", nullptr, [] {
-                         confirm("Leave this game? Progress since its last save is lost.", [] { frontend_choose_game(); });
-                     }});
-#endif
-#if !TARGET_OS_IOS && !defined(__ANDROID__)  // (iOS apps are left from the app switcher)
-        r.push_back({"Quit", "", "", nullptr, [] {
-                         confirm("Quit? Progress since the game's last save is lost.", [] { frontend_quit(); });
-                     }});
-#endif
         break;
     case SAVES: {
         r.push_back({"Current save", save_summary(), "The game saves by itself; this is the data it keeps.", nullptr, nullptr, true});
@@ -381,6 +348,10 @@ std::vector<Row> rows(Page p) {
                 r.push_back({"Extra HUD", hud_names[s.hud],
                              "What the bottom screen shows during play, over the top screen.",
                              [&s](int d) { cycle(s.hud, {0, 1, 2}, d); }});
+            if (g_game.program_id == 0x0004000000125600ull && s.hud)
+                r.push_back({"HUD map", onoff(s.hud_map),
+                             "Shows the game map from the bottom screen in the top screen corner.",
+                             [&s](int) { s.hud_map = !s.hud_map; }});
         }
 #if !TARGET_OS_IOS && !defined(__ANDROID__)
         r.push_back({"Fullscreen", onoff(s.fullscreen), "", [&s](int) {
@@ -447,7 +418,7 @@ struct SidebarTab {
     const char *label;
 };
 static const SidebarTab kSidebarTabs[5] = {
-    {MAIN, "GAME"},
+    {MAIN, "HUD"},
     {GRAPHICS, "VIDEO"},
     {SPEED, "SPEED"},
     {SAVES, "SAVES"},

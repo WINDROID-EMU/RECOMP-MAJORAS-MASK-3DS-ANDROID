@@ -616,6 +616,8 @@ static const u32 *bottom_stats(const u32 *img, int w, int h, int &pitch) {
     bottom_cover = n ? (float)cover / n : 1;
     bottom_opaque = n ? (float)opaque / n : 1;
     if (onescreen::active()) onescreen::bottom_image(img, w, h);
+    if (g_game.program_id == 0x0004000000125600ull && g_settings.hud_map && g_settings.hud)
+        hud::bottom_image(img, w, h, pitch);
     return img;
 }
 
@@ -1241,7 +1243,7 @@ static void present() {
     // the HUD over the top screen: the bottom screen's information when it is out of sight (or always)
     const bool bottom_seen = window2 || (pl.bottom.w && (pl.pip != 1 || pl.alpha > 0.5f));
     if (hud::editing() || (pl.top.w && pl.pip != 0 && (g_settings.hud == 2 || (g_settings.hud == 1 && !bottom_seen))))
-        hud::draw(renderer, pl.top);
+        hud::draw(renderer, pl.top, t_bottom);
     onescreen::draw(renderer, t_bottom, f);
     if (touch::enabled() && !menu::is_open() && !menu::keyboard_open() && !hud::editing()) touch::draw();
     menu::draw();

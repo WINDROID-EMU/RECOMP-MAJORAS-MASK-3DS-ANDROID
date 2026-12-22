@@ -7,6 +7,7 @@
 #include <cstring>
 #include <functional>
 #include <map>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -570,13 +571,37 @@ void draw_mm3d_dpad_hud(SDL_Renderer *r, float cx, float cy, float k, float px, 
 }
 
 bool hud_edit_mode;
-int hud_drag_id = -1;     // 0 hearts, 1 magic, 2 rupees, 3 dpad, 100 size slider, 101 opacity slider
+int hud_drag_id = -1;     // 0 hearts, 1 magic, 2 rupees, 3 dpad, 4 map, 100 size slider, 101 opacity slider
 SDL_FingerID hud_drag_finger = 0;
 float hud_drag_ox, hud_drag_oy;
-SDL_FRect hud_elem_r[4];  // last drawn bounding boxes in render units
+SDL_FRect hud_elem_r[5];  // last drawn bounding boxes in render units
 SDL_FRect hud_size_bar, hud_op_bar, hud_reset_btn, hud_done_btn;  // editor controls in render units
 
-void draw_mm3d_hud(SDL_Renderer *r, const SDL_FRect &top) {
+// MM3D transparent map layer extracted from bottom-screen pixels (320x240 reference)
+constexpr int kMapSrcX = 56, kMapSrcY = 44, kMapSrcW = 208, kMapSrcH = 156;
+std::mutex map_tex_mutex;
+std::vector<u32> map_px_buf;
+bool map_px_dirty = false;
+bool map_has_pixels = false;
+SDL_Texture *mm3d_map_tex = nullptr;
+
+// Keep only the map layer (teal/cyan terrain, white outline, Link arrow, colorful markers)
+// and discard the brown/parchment background & compass artwork.
+inline bool is_mm3d_map_pixel(u32 r, u32 g, u32 b) {
+    // 1. Teal / cyan / blue-gray map terrain (e.g. #5a8b8a, #6c8889, #537f82)
+    if (b >= 55 && b + 4 >= r && g >= r) return true;
+    // 2. White / bright silver map border & labels (e.g. #d9d8d8, #9dbcb4)
+    if (r >= 135 && g >= 135 && b >= 130) return true;
+    // 3. Link's bright yellow arrow
+    if (r >= 170 && g >= 140 && b <= 110) return true;
+    // 4. Colorful markers (entrances, chests, owl statues, boss icon)
+    if (g >= 120 && g >= r + 25 && g >= b + 25) return true;
+    if (r >= 140 && r >= g + 45 && r >= b + 45) return true;
+    if (b >= 110 && b >= r + 20) return true;
+    return false;
+}
+
+void draw_mm3d_hud(SDL_Renderer *r, const SDL_FRect &top, SDL_Texture *bottom) {
     const bool ed = hud_edit_mode;
     u16 health_max = 48, health_cur = 48, rupees = 0;
     u8 magic_type = 1, magic_cur = 48;
@@ -708,9 +733,51 @@ void draw_mm3d_hud(SDL_Renderer *r, const SDL_FRect &top) {
     const float dr = 27.0f * k;
     hud_elem_r[3] = {dp.x - dr, dp.y - dr, dr * 2.0f, dr * 2.0f};
 
+    // 4: Transparent MM3D map layer extracted from bottom-screen pixels
+    hud_elem_r[4] = {};
+    if (g_settings.hud_map || ed) {
+        const float map_w = 96.0f * k;
+        const float map_h = map_w * ((float)kMapSrcH / (float)kMapSrcW);
+        const SDL_FPoint mp = anchor(4, top.x + top.w - map_w - 8.0f * bk, top.y + top.h - map_h - 8.0f * bk);
+        const SDL_FRect dst{mp.x, mp.y, map_w, map_h};
+
+        bool has_tex = false;
+        {
+            std::lock_guard<std::mutex> lock(map_tex_mutex);
+            if (map_px_dirty && map_px_buf.size() == (size_t)kMapSrcW * kMapSrcH) {
+                if (!mm3d_map_tex) {
+                    mm3d_map_tex = SDL_CreateTexture(r, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, kMapSrcW, kMapSrcH);
+                    if (mm3d_map_tex) {
+                        SDL_SetTextureBlendMode(mm3d_map_tex, SDL_BLENDMODE_BLEND);
+                        SDL_SetTextureScaleMode(mm3d_map_tex, SDL_SCALEMODE_LINEAR);
+                    }
+                }
+                if (mm3d_map_tex) SDL_UpdateTexture(mm3d_map_tex, nullptr, map_px_buf.data(), kMapSrcW * 4);
+                map_px_dirty = false;
+            }
+            has_tex = mm3d_map_tex && map_has_pixels;
+        }
+
+        if (has_tex) {
+            SDL_SetTextureAlphaModFloat(mm3d_map_tex, ho);
+            SDL_RenderTexture(r, mm3d_map_tex, nullptr, &dst);
+            SDL_SetTextureAlphaModFloat(mm3d_map_tex, 1.0f);
+        } else if (ed) {
+            SDL_SetRenderDrawColorFloat(r, 0.05f, 0.05f, 0.07f, 0.45f * ho);
+            SDL_RenderFillRect(r, &dst);
+            const Tex &mt = text(r, "MAP", 9.0f, px);
+            if (mt.t) {
+                const SDL_FRect ld{mp.x + (map_w - mt.w * k) * 0.5f, mp.y + (map_h - mt.h * k) * 0.5f, mt.w * k, mt.h * k};
+                SDL_RenderTexture(r, mt.t, nullptr, &ld);
+            }
+        }
+        (void)bottom;
+        hud_elem_r[4] = dst;
+    }
+
     if (ed) {
         const SDL_FColor hl{1.0f, 0.84f, 0.0f, 0.90f}, hf{1.0f, 0.84f, 0.0f, 0.14f};
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < 5; i++) {
             const SDL_FRect &er = hud_elem_r[i];
             if (er.w <= 0) continue;
             const SDL_FRect pad_r{er.x - 2.0f * bk, er.y - 2.0f * bk, er.w + 4.0f * bk, er.h + 4.0f * bk};
@@ -720,8 +787,8 @@ void draw_mm3d_hud(SDL_Renderer *r, const SDL_FRect &top) {
             SDL_RenderRect(r, &pad_r);
         }
         // Compact editor panel with two seekbars (Size & Opacity) + Reset / Done
-        const float pw = std::min(top.w - 20.0f * bk, 230.0f * bk), ph = 52.0f * bk;
-        const float px0 = top.x + (top.w - pw) * 0.5f, py0 = top.y + top.h - ph - 8.0f * bk;
+        const float pw = std::min(top.w - 20.0f * bk, 130.0f * bk), ph = 52.0f * bk;
+        const float px0 = top.x + (top.w - pw) * 0.5f, py0 = top.y + 8.0f * bk;
         const SDL_FRect panel{px0, py0, pw, ph};
         SDL_SetRenderDrawColorFloat(r, 0.06f, 0.06f, 0.08f, 0.88f);
         SDL_RenderFillRect(r, &panel);
@@ -747,17 +814,17 @@ void draw_mm3d_hud(SDL_Renderer *r, const SDL_FRect &top) {
             SDL_RenderRect(r, &kn);
         };
 
-        const float bw = pw - 62.0f * bk, bh = 3.8f * bk;
+        const float bw = pw - 62.0f * bk, bh = 4.0f * bk;
         hud_size_bar = {px0 + 8.0f * bk, py0 + 16.0f * bk, bw, bh};
-        hud_op_bar = {px0 + 8.0f * bk, py0 + 38.0f * bk, bw, bh};
+        hud_op_bar = {px0 + 8.0f * bk, py0 + 28.0f * bk, bw, bh};
         char s_txt[32], o_txt[32];
         snprintf(s_txt, sizeof s_txt, "Size: %d%%", g_settings.hud_scale);
         snprintf(o_txt, sizeof o_txt, "Opacity: %d%%", g_settings.hud_opacity);
         draw_seekbar(hud_size_bar, (g_settings.hud_scale - 50.0f) / 130.0f, s_txt);
         draw_seekbar(hud_op_bar, (g_settings.hud_opacity - 15.0f) / 85.0f, o_txt);
 
-        hud_reset_btn = {px0 + pw - 46.0f * bk, py0 + 8.0f * bk, 38.0f * bk, 16.0f * bk};
-        hud_done_btn = {px0 + pw - 46.0f * bk, py0 + 28.0f * bk, 38.0f * bk, 16.0f * bk};
+        hud_reset_btn = {px0 + pw - 46.0f * bk, py0 + 36.0f * bk, 19.0f * bk, 8.0f * bk};
+        hud_done_btn = {px0 + pw - 46.0f * bk, py0 + 44.0f * bk, 19.0f * bk, 8.0f * bk};
         auto draw_btn = [&](const SDL_FRect &b, float rr, float gg, float bb, const char *txt) {
             SDL_SetRenderDrawColorFloat(r, rr, gg, bb, 0.95f);
             SDL_RenderFillRect(r, &b);
@@ -788,6 +855,7 @@ bool editing() { return hud_edit_mode; }
 void reset_layout() {
     g_settings.hud_scale = 100;
     g_settings.hud_opacity = 100;
+    g_settings.hud_map = true;
     g_settings.hud_custom = false;
     memset(g_settings.hud_pos, 0, sizeof g_settings.hud_pos);
     settings_save();
@@ -833,7 +901,7 @@ bool handle_event(const SDL_Event &ev, const SDL_FRect &top, SDL_Window *win, SD
         SDL_FRect ob{hud_op_bar.x - 5.0f * bk, hud_op_bar.y - 6.0f * bk, hud_op_bar.w + 10.0f * bk, hud_op_bar.h + 12.0f * bk};
         if (in(sb)) { hud_drag_id = 100; hud_drag_finger = id; apply_slider(100, lx); return true; }
         if (in(ob)) { hud_drag_id = 101; hud_drag_finger = id; apply_slider(101, lx); return true; }
-        for (int i = 3; i >= 0; i--) {
+        for (int i = 4; i >= 0; i--) {
             if (in(hud_elem_r[i])) {
                 hud_drag_id = i;
                 hud_drag_finger = id;
@@ -865,10 +933,50 @@ bool handle_event(const SDL_Event &ev, const SDL_FRect &top, SDL_Window *win, SD
     return true;
 }
 
-void draw(SDL_Renderer *r, const SDL_FRect &top) {
+void bottom_image(const u32 *img, int w, int h, int pitch) {
+    if (!img || w <= 0 || h <= 0 || pitch < w) return;
+    static std::vector<u32> tmp;
+    static std::vector<u8> mask;
+    tmp.assign((size_t)kMapSrcW * kMapSrcH, 0);
+    mask.assign((size_t)kMapSrcW * kMapSrcH, 0);
+
+    int kept = 0;
+    for (int y = 0; y < kMapSrcH; y++) {
+        const int sy = std::clamp((kMapSrcY + y) * h / 240, 0, h - 1);
+        const u32 *row = img + (size_t)sy * pitch;
+        for (int x = 0; x < kMapSrcW; x++) {
+            const int sx = std::clamp((kMapSrcX + x) * w / 320, 0, w - 1);
+            const u32 p = row[sx];
+            const u32 rr = p & 255, gg = (p >> 8) & 255, bb = (p >> 16) & 255;
+            if (is_mm3d_map_pixel(rr, gg, bb)) {
+                const size_t idx = (size_t)y * kMapSrcW + x;
+                tmp[idx] = (p & 0x00FFFFFFu) | 0xF0000000u;
+                mask[idx] = 1;
+                kept++;
+            }
+        }
+    }
+    // Add a subtle 1px dark outline around the extracted map silhouette so it stays crisp over bright scenes
+    if (kept > 0) {
+        for (int y = 1; y < kMapSrcH - 1; y++) {
+            for (int x = 1; x < kMapSrcW - 1; x++) {
+                const size_t idx = (size_t)y * kMapSrcW + x;
+                if (mask[idx]) continue;
+                if (mask[idx - 1] || mask[idx + 1] || mask[idx - kMapSrcW] || mask[idx + kMapSrcW])
+                    tmp[idx] = 0xA0000000u;
+            }
+        }
+    }
+    std::lock_guard<std::mutex> lock(map_tex_mutex);
+    map_px_buf.swap(tmp);
+    map_has_pixels = kept > 16;
+    map_px_dirty = true;
+}
+
+void draw(SDL_Renderer *r, const SDL_FRect &top, SDL_Texture *bottom) {
     if (top.w <= 0) return;
     if (g_game.program_id == 0x0004000000125600ull) {
-        draw_mm3d_hud(r, top);
+        draw_mm3d_hud(r, top, bottom);
         return;
     }
     if (!profile::has_hud() || !profile::hud_visible()) return;

@@ -62,8 +62,9 @@ struct Settings {
     // top-screen HUD customization (MM3D)
     int hud_scale = 100;           // percent (50..180)
     int hud_opacity = 100;         // percent (15..100)
+    bool hud_map = true;           // show cropped bottom-screen map on top screen
     bool hud_custom = false;       // true when any HUD element was dragged in the editor
-    int hud_pos[4][2] = {};        // normalized (0..1000) anchors: hearts, magic, rupees, dpad
+    int hud_pos[5][2] = {};        // normalized (0..1000) anchors: hearts, magic, rupees, dpad, map
 };
 
 extern Settings g_settings;

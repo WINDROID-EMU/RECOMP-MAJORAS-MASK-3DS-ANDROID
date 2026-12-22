@@ -793,7 +793,7 @@ void draw() {
         }
         // Compact editor panel with two seekbars (Size & Opacity) + Reset / Done
         const float sx = laid_safe.x, sy = laid_safe.y, sw = laid_safe.w;
-        const float pw = std::min(sw - 40.0f, 440.0f), ph = 112.0f;
+        const float pw = std::min(sw - 40.0f, 440.0f), ph = 300.0f;
         const float px0 = sx + (sw - pw) * 0.5f, py0 = sy + 12.0f;
         const SDL_FRect panel{px0 * d, py0 * d, pw * d, ph * d};
         fill(panel, 12.0f * d, {0.06f, 0.06f, 0.08f, 0.88f});
@@ -815,9 +815,9 @@ void draw() {
             stroke(kn, kr, std::max(1.2f, 1.8f * d), hl);
         };
 
-        const float bar_w = pw - 130.0f, bar_h = 8.0f;
-        ed_size_bar = {px0 + 18.0f, py0 + 30.0f, bar_w, bar_h};
-        ed_op_bar = {px0 + 18.0f, py0 + 78.0f, bar_w, bar_h};
+        const float bar_w = pw - 130.0f, bar_h = 32.0f;
+        ed_size_bar = {px0 + 18.0f, py0 + 60.0f, bar_w, bar_h};
+        ed_op_bar = {px0 + 18.0f, py0 + 176.0f, bar_w, bar_h};
         char s_txt[32], o_txt[32];
         snprintf(s_txt, sizeof s_txt, "Size: %d%%", g_settings.touch_scale);
         snprintf(o_txt, sizeof o_txt, "Opacity: %d%%", g_settings.touch_opacity);
