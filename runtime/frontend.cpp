@@ -368,6 +368,9 @@ void frontend_init() {
     if (g_settings.tex_filter && !getenv("GPU_TEX_FILTER")) gpu::set_texture_filter(g_settings.tex_filter);
     if (!g_settings.tex_pack.empty()) texpack::reload(g_save_base + "/textures", g_settings.tex_pack);
     audio::set_volume(g_settings.volume / 100.0f);
+    platform::set_thread_interactive();
+    platform::set_thread_cores(platform::CoreClass::Big);
+    platform::perf_hint_register_thread();
     menu::init(window, renderer);
     touch::init(window, renderer);
     touch::set_bottom_screen_mapper(bottom_at);
@@ -1380,6 +1383,10 @@ static void present() {
     menu::draw();
     write_window_shot(renderer, "window");
     present_renderer(renderer);
+    {
+        const int64_t work_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(steady_clock::now() - t).count();
+        platform::perf_hint_report_frame(work_ns);
+    }
     frame_count++;
     g_frame = frame_count;
     if (shot_frame && frame_count >= shot_from && frame_count % shot_frame == 0) {
@@ -1752,6 +1759,8 @@ constexpr milliseconds kGxIdlePoll{100};
 static void gpu_thread() {
     platform::set_thread_name("gx");
     platform::set_thread_interactive();
+    platform::set_thread_cores(platform::CoreClass::Prime);
+    platform::perf_hint_register_thread();
     for (;;) {
         {
             std::unique_lock<std::mutex> lk(gpu_m);

@@ -40,6 +40,11 @@ void open_folder(const std::string &path);
 std::string device_name();
 // the calling thread serves the player directly (GPU commands, input, audio): scheduled ahead of others
 void set_thread_interactive();
+// CPU core affinity & Android ADPF performance hint helpers
+enum class CoreClass { Any, Big, Prime, Little };
+void set_thread_cores(CoreClass c);
+void perf_hint_register_thread();
+void perf_hint_report_frame(int64_t actual_ns);
 // names the calling thread for debuggers, profilers and top (at most 15 characters are kept)
 void set_thread_name(const char *name);
 // CPU time each named thread used since the last call, in ms per second of span_s, busiest first ("gx 312,

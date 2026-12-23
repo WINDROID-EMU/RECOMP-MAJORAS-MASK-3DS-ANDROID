@@ -8,6 +8,7 @@
 #include <thread>
 
 #include "gpu/pica.h"
+#include "platform.h"
 #define XXH_INLINE_ALL
 #include "xxhash/xxhash.h"
 
@@ -184,12 +185,18 @@ void worker_main(u32 tid) {
 #else
     pthread_setname_np(pthread_self(), "gpu-pool");
 #endif
+#ifdef __ANDROID__
+    platform::set_thread_cores(platform::CoreClass::Little);
+    constexpr u32 kSpinLimit = 800;
+#else
+    constexpr u32 kSpinLimit = 20000;
+#endif
     u32 seen = 0;
     for (;;) {
         u32 gen;
         u32 spins = 0;
         while ((gen = (u32)(pool_work.load(std::memory_order_acquire) >> 48)) == seen) {
-            if (++spins < 20000) {
+            if (++spins < kSpinLimit) {
                 cpu_relax();
             } else {
                 std::unique_lock<std::mutex> lk(pool_mtx);

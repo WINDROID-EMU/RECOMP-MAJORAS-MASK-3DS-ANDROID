@@ -48,6 +48,10 @@ std::string device_name() {
 
 void set_thread_interactive() { pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0); }
 
+void set_thread_cores(CoreClass) {}
+void perf_hint_register_thread() {}
+void perf_hint_report_frame(int64_t) {}
+
 void set_thread_name(const char *name) { pthread_setname_np(name); }
 
 std::string thread_cpu_report(double) { return ""; }

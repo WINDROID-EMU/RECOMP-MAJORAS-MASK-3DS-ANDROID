@@ -6,8 +6,11 @@
 #if !defined(__ANDROID__)
 #include <execinfo.h>
 #endif
+#include <dlfcn.h>
+#include <sched.h>
 #include <semaphore.h>
 #include <signal.h>
+#include <sys/syscall.h>
 #include <ucontext.h>
 #include <unistd.h>
 
@@ -64,6 +67,130 @@ std::string device_name() {
 }
 
 void set_thread_interactive() { SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_HIGH); }
+
+#ifdef __ANDROID__
+namespace {
+struct CpuTopo {
+    cpu_set_t big{}, prime{}, little{};
+    bool ok = false;
+};
+const CpuTopo &cpu_topo() {
+    static const CpuTopo t = [] {
+        CpuTopo res;
+        CPU_ZERO(&res.big);
+        CPU_ZERO(&res.prime);
+        CPU_ZERO(&res.little);
+        struct Info { int cpu; long freq; };
+        std::vector<Info> infos;
+        long min_f = LONG_MAX, max_f = 0;
+        for (int i = 0; i < 64; i++) {
+            char p[96];
+            snprintf(p, sizeof p, "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", i);
+            FILE *f = fopen(p, "r");
+            if (!f) continue;
+            long hz = 0;
+            if (fscanf(f, "%ld", &hz) == 1 && hz > 0) {
+                infos.push_back({i, hz});
+                min_f = std::min(min_f, hz);
+                max_f = std::max(max_f, hz);
+            }
+            fclose(f);
+        }
+        if (infos.size() >= 2 && max_f > min_f) {
+            for (const auto &in : infos) {
+                if (in.freq <= min_f) CPU_SET(in.cpu, &res.little);
+                else CPU_SET(in.cpu, &res.big);
+                if (in.freq >= max_f) CPU_SET(in.cpu, &res.prime);
+            }
+            // If prime is a single core (e.g. X2 on SD8G1), also include the next tier so gx isn't alone if X2 throttles
+            if (CPU_COUNT(&res.prime) == 1) {
+                for (const auto &in : infos) {
+                    if (in.freq > min_f && in.freq < max_f) {
+                        CPU_SET(in.cpu, &res.prime);
+                        break;
+                    }
+                }
+            }
+            res.ok = CPU_COUNT(&res.big) > 0 && CPU_COUNT(&res.little) > 0;
+        }
+        return res;
+    }();
+    return t;
+}
+
+struct AdpfApi {
+    void *(*get_manager)() = nullptr;
+    void *(*create_session)(void *, const int32_t *, size_t, int64_t) = nullptr;
+    int (*report_duration)(void *, int64_t) = nullptr;
+    void (*close_session)(void *) = nullptr;
+    void *mgr = nullptr;
+    bool loaded = false;
+};
+AdpfApi &adpf() {
+    static AdpfApi api = [] {
+        AdpfApi a;
+        if (void *h = dlopen("libandroid.so", RTLD_NOW | RTLD_LOCAL)) {
+            a.get_manager = (void *(*)())dlsym(h, "APerformanceHint_getManager");
+            a.create_session = (void *(*)(void *, const int32_t *, size_t, int64_t))dlsym(h, "APerformanceHint_createSession");
+            a.report_duration = (int (*)(void *, int64_t))dlsym(h, "APerformanceHint_reportActualWorkDuration");
+            a.close_session = (void (*)(void *))dlsym(h, "APerformanceHint_closeSession");
+            if (a.get_manager && a.create_session && a.report_duration) {
+                a.mgr = a.get_manager();
+                a.loaded = (a.mgr != nullptr);
+            }
+        }
+        return a;
+    }();
+    return api;
+}
+std::mutex g_adpf_mtx;
+std::vector<int32_t> g_adpf_tids;
+void *g_adpf_session = nullptr;
+bool g_adpf_dirty = false;
+}  // namespace
+#endif
+
+void set_thread_cores(CoreClass c) {
+#ifdef __ANDROID__
+    const CpuTopo &t = cpu_topo();
+    if (!t.ok) return;
+    const cpu_set_t *m = nullptr;
+    if (c == CoreClass::Big) m = &t.big;
+    else if (c == CoreClass::Prime) m = &t.prime;
+    else if (c == CoreClass::Little) m = &t.little;
+    if (m && CPU_COUNT(m) > 0) sched_setaffinity(0, sizeof(*m), m);
+#else
+    (void)c;
+#endif
+}
+
+void perf_hint_register_thread() {
+#ifdef __ANDROID__
+    if (!adpf().loaded) return;
+    const int32_t tid = (int32_t)syscall(SYS_gettid);
+    std::lock_guard<std::mutex> lk(g_adpf_mtx);
+    if (std::find(g_adpf_tids.begin(), g_adpf_tids.end(), tid) == g_adpf_tids.end()) {
+        g_adpf_tids.push_back(tid);
+        g_adpf_dirty = true;
+    }
+#endif
+}
+
+void perf_hint_report_frame(int64_t actual_ns) {
+#ifdef __ANDROID__
+    auto &a = adpf();
+    if (!a.loaded || actual_ns <= 0) return;
+    std::lock_guard<std::mutex> lk(g_adpf_mtx);
+    if (g_adpf_dirty && !g_adpf_tids.empty()) {
+        if (g_adpf_session && a.close_session) a.close_session(g_adpf_session);
+        g_adpf_session = a.create_session(a.mgr, g_adpf_tids.data(), g_adpf_tids.size(), 16666667ll);
+        g_adpf_dirty = false;
+    }
+    if (g_adpf_session) a.report_duration(g_adpf_session, actual_ns);
+#else
+    (void)actual_ns;
+#endif
+}
 
 void set_thread_name(const char *name) {
     char n[16];
