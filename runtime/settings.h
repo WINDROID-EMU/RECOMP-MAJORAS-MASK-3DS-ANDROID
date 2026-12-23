@@ -66,6 +66,8 @@ struct Settings {
     bool hud_map = true;           // show cropped bottom-screen map on top screen
     bool hud_custom = false;       // true when any HUD element was dragged in the editor
     int hud_pos[5][2] = {};        // normalized (0..1000) anchors: hearts, magic, rupees, dpad, map
+    int language = 0;              // MM3D language: 0 EN, 1 PT-BR, 2 FR, 3 DE, 4 IT, 5 ES
+    std::string language_pack;     // path to a translated dir or gmsg (empty: auto)
 };
 
 extern Settings g_settings;

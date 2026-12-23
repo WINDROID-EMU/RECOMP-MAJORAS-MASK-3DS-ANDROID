@@ -179,6 +179,10 @@ public class MainActivity extends SDLActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         LauncherActivity.extractBundledShaders(this);
+        try {
+            File ptbrDir = LauncherActivity.extractBundledTranslations(this);
+            Os.setenv("RECOMP_TRANSLATION_DIR", ptbrDir.getAbsolutePath(), true);
+        } catch (Throwable ignored) {}
         super.onCreate(savedInstanceState);
         // prepareTurnipEnv precisa rodar DEPOIS de super.onCreate() para que
         // getSharedPreferences, getFilesDir, getExternalFilesDir funcionem corretamente.

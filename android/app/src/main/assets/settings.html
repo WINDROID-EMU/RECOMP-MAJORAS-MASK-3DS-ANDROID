@@ -266,6 +266,13 @@
             </svg>
             HUD
           </button>
+          <button class="nav-tab" data-tab="language">
+            <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <circle cx="12" cy="12" r="9" />
+              <path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18" stroke-linecap="round" />
+            </svg>
+            Idiomas
+          </button>
         </nav>
       </div>
     </aside>
@@ -514,6 +521,53 @@
 
         <div id="hud-dynamic-options" class="option-list"></div>
       </section>
+
+      <!-- ABA IDIOMAS -->
+      <section id="tab-language" class="tab-panel">
+        <div class="section-heading">
+          <h2>Idiomas</h2>
+          <span>Tradução do Jogo</span>
+        </div>
+
+        <div class="hud-preview-box">
+          Pacote embutido: <strong>MM 3D Tradução Corrigida (PT-BR)</strong> — textos, menus, mapas e telas de dia. Reinicie o jogo após alterar.
+        </div>
+
+        <div class="option-list">
+          <div class="option-row">
+            <div class="option-meta">
+              <span class="option-name">Tradução PT-BR (Rápido)</span>
+              <span class="option-desc">Ative para usar o pacote MM 3D Tradução Corrigida (PT-BR).</span>
+              <span id="language-current-label" class="driver-tag">Ativo: Inglês (EUR)</span>
+            </div>
+            <div class="option-control">
+              <span style="font-size:11.5px; font-weight:700; letter-spacing:0.08em; text-transform:uppercase; color:var(--text-secondary);">OFF</span>
+              <label class="switch">
+                <input id="toggle-language-ptbr" type="checkbox" />
+                <span class="switch-slider"></span>
+              </label>
+              <span style="font-size:11.5px; font-weight:700; letter-spacing:0.08em; text-transform:uppercase; color:var(--text-primary);">PT-BR</span>
+            </div>
+          </div>
+
+          <div class="option-row">
+            <div class="option-meta">
+              <span class="option-name">Selecionar Idioma</span>
+              <span class="option-desc">Escolha entre a tradução PT-BR embutida ou os idiomas oficiais da ROM EUR.</span>
+            </div>
+            <div class="option-control">
+              <select id="select-language" class="pc-select">
+                <option value="1">Português (Brasil) — Tradução</option>
+                <option value="0">Inglês (EUR)</option>
+                <option value="5">Espanhol (EUR)</option>
+                <option value="2">Francês (EUR)</option>
+                <option value="3">Alemão (EUR)</option>
+                <option value="4">Italiano (EUR)</option>
+              </select>
+            </div>
+          </div>
+        </div>
+      </section>
     </main>
 
     <footer class="pc-footer">
@@ -593,6 +647,10 @@
       hud: {
         hud: "1", hud_scale: 100, hud_opacity: 100, show_fps: true,
         pip: "0", pip_size: 38, speed: 100, volume: 100, auto_backup: true
+      },
+      language: {
+        language: 0,
+        language_pack: ""
       }
     };
 
@@ -782,6 +840,46 @@
       });
     }
 
+    const LANGUAGE_LABELS = {
+      0: "Inglês (EUR)",
+      1: "Português (Brasil)",
+      2: "Francês (EUR)",
+      3: "Alemão (EUR)",
+      4: "Italiano (EUR)",
+      5: "Espanhol (EUR)"
+    };
+
+    function renderLanguageOptions() {
+      const code = Number(appState.language?.language || 0);
+      const safe = LANGUAGE_LABELS[code] ? code : 0;
+      const toggle = document.getElementById("toggle-language-ptbr");
+      const sel = document.getElementById("select-language");
+      const lbl = document.getElementById("language-current-label");
+      if (toggle) toggle.checked = (safe === 1);
+      if (sel) sel.value = String(safe);
+      if (lbl) lbl.textContent = `Ativo: ${LANGUAGE_LABELS[safe]}`;
+    }
+
+    function initLanguageEvents() {
+      const toggle = document.getElementById("toggle-language-ptbr");
+      const sel = document.getElementById("select-language");
+      if (toggle) {
+        toggle.addEventListener("change", e => {
+          appState.language.language = e.target.checked ? 1 : 0;
+          renderLanguageOptions();
+          showToast(`Idioma: ${LANGUAGE_LABELS[appState.language.language]} (salve e reinicie)`);
+        });
+      }
+      if (sel) {
+        sel.addEventListener("change", e => {
+          const val = Number(e.target.value);
+          appState.language.language = LANGUAGE_LABELS[val] ? val : 0;
+          renderLanguageOptions();
+          showToast(`Idioma: ${LANGUAGE_LABELS[appState.language.language]} (salve e reinicie)`);
+        });
+      }
+    }
+
     function applyInitialPayload(raw) {
       if (!raw) return;
       try {
@@ -795,6 +893,7 @@
         if (d.video) Object.assign(appState.video, d.video);
         if (d.controls) Object.assign(appState.controls, d.controls);
         if (d.hud) Object.assign(appState.hud, d.hud);
+        if (d.language) Object.assign(appState.language, d.language);
       } catch (e) { console.warn(e); }
     }
 
@@ -824,6 +923,8 @@
       renderControlsStage();
       initControlsEvents();
       renderHudSchema();
+      renderLanguageOptions();
+      initLanguageEvents();
 
       document.getElementById("btn-close").addEventListener("click", () => {
         if (window.AndroidBridge?.close) window.AndroidBridge.close();
@@ -833,6 +934,7 @@
         renderVideoOptions();
         renderControlsStage();
         renderHudSchema();
+        renderLanguageOptions();
         showToast("Valores padrão restaurados");
       });
       document.getElementById("btn-save-global").addEventListener("click", () => {

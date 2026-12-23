@@ -88,6 +88,10 @@ void settings_load() {
         auto it = kv.find(key);
         if (it != kv.end()) sscanf(it->second.c_str(), "%d,%d", &s.hud_pos[i][0], &s.hud_pos[i][1]);
     }
+    num("language", s.language);
+    s.language = std::clamp(s.language, 0, 5);
+    if (auto it = kv.find("language_pack"); it != kv.end()) s.language_pack = it->second;
+    else s.language_pack.clear();
     s.scale = std::clamp(s.scale, 0, 4);
     s.gpu_perf = std::clamp(s.gpu_perf, 0, 3);
     s.layout = std::max(s.layout, 0);  // (the frontend clamps it to its layouts)
@@ -132,7 +136,7 @@ void settings_save() {
       << "\nhud_custom=" << s.hud_custom;
     for (int i = 0; i < 5; i++)
         f << "\nhud_pos_" << i << "=" << s.hud_pos[i][0] << ',' << s.hud_pos[i][1];
-    f << "\n";
+    f << "\nlanguage=" << s.language << "\nlanguage_pack=" << s.language_pack << "\n";
 }
 
 // ---- saves

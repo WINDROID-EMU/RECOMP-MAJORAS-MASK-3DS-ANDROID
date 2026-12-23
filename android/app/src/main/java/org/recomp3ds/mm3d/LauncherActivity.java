@@ -194,12 +194,59 @@ public class LauncherActivity extends Activity {
         return copied;
     }
 
+    public static File translationsDir(android.content.Context ctx) {
+        File sdMm3d = new File(android.os.Environment.getExternalStorageDirectory(), "MM3D");
+        if ((sdMm3d.isDirectory() || sdMm3d.mkdirs()) && sdMm3d.canWrite()) {
+            return new File(sdMm3d, "translations");
+        }
+        return new File(ctx.getFilesDir(), "translations");
+    }
+
+    private static int copyAssetTree(android.content.res.AssetManager am, String assetPath, File dst) {
+        int copied = 0;
+        try {
+            String[] children = am.list(assetPath);
+            if (children != null && children.length > 0) {
+                if (!dst.exists()) dst.mkdirs();
+                for (String child : children) {
+                    copied += copyAssetTree(am, assetPath + "/" + child, new File(dst, child));
+                }
+            } else {
+                File parent = dst.getParentFile();
+                if (parent != null && !parent.exists()) parent.mkdirs();
+                try (InputStream in = am.open(assetPath);
+                     OutputStream out = new FileOutputStream(dst)) {
+                    byte[] buf = new byte[32 * 1024];
+                    int n;
+                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                    copied++;
+                }
+            }
+        } catch (Exception ignored) {}
+        return copied;
+    }
+
+    public static File extractBundledTranslations(android.content.Context ctx) {
+        File ptbrDir = new File(translationsDir(ctx), "pt-BR");
+        File marker = new File(ptbrDir, ".version_v1");
+        if (!marker.isFile()) {
+            int copied = copyAssetTree(ctx.getAssets(), "translations/pt-BR", ptbrDir);
+            if (copied > 0) {
+                try (OutputStream out = new FileOutputStream(marker)) {
+                    out.write("1\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                } catch (Exception ignored) {}
+            }
+        }
+        return ptbrDir;
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
         applyImmersiveFullscreen();
         extractBundledShaders(this);
+        extractBundledTranslations(this);
         prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
 
         FrameLayout root = new FrameLayout(this);

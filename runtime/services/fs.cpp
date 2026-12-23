@@ -12,6 +12,7 @@
 
 #include "../cloud.h"
 #include "../loader.h"
+#include "../settings.h"
 #include "../service.h"
 #include "services.h"
 
@@ -291,6 +292,81 @@ static void build_romfs_index() {
                 romfs_patches.push_back(p);
                 LOG("[fs] romfs swap: %s -> %s\n", path.c_str(), it->first.c_str());
             }
+        }
+    }
+    // MM3D language pack: when the user picked Português BR in the options menu, overlay the
+    // translated files (dialogues, UI layouts, maps, day cards, savedata guide) over the EUR RomFS.
+    if (g_settings.language == 1 && g_game.program_id == 0x0004000000125600ull) {
+        std::map<std::string, u32> entry;
+        std::function<void(u32, std::string)> walk2 = [&](u32 d, std::string path) {
+            for (u32 f = u32at(dm, d + 12); f != 0xFFFFFFFF; f = u32at(fm, f + 4))
+                entry[path + "/" + name(fm, f + 32, u32at(fm, f + 28))] = f;
+            for (u32 c = u32at(dm, d + 8); c != 0xFFFFFFFF; c = u32at(dm, c + 4))
+                walk2(c, path + "/" + name(dm, c + 24, u32at(dm, c + 20)));
+        };
+        walk2(0, "");
+
+        auto apply_host_file = [&](const std::string &rom_path, const std::string &host_path) -> bool {
+            auto it = entry.find(rom_path);
+            if (it == entry.end()) return false;
+            int fd = open(host_path.c_str(), O_RDONLY);
+            if (fd < 0) return false;
+            struct stat st;
+            if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+                close(fd);
+                return false;
+            }
+            u64 end = (romfs_size + 0xFFF) & ~0xFFFull;
+            u64 sz = (u64)st.st_size;
+            romfs_extra.push_back({end, sz, fd});
+            RomfsPatch p;
+            p.at = fmeta_off + it->second + 8;
+            u64 fo = end - data_off;
+            memcpy(p.bytes, &fo, 8);
+            memcpy(p.bytes + 8, &sz, 8);
+            romfs_patches.push_back(p);
+            romfs_size = end + sz;
+            return true;
+        };
+
+        std::vector<std::string> candidates;
+        if (!g_settings.language_pack.empty()) candidates.push_back(g_settings.language_pack);
+        if (const char *env_dir = getenv("RECOMP_TRANSLATION_DIR"); env_dir && env_dir[0])
+            candidates.push_back(env_dir);
+        candidates.push_back(g_game.dir + "/translations/pt-BR");
+#ifdef __ANDROID__
+        candidates.push_back("/sdcard/MM3D/translations/pt-BR");
+#endif
+        candidates.push_back(g_game.dir + "/eue_ptbr.gmsg");
+
+        bool applied = false;
+        for (const auto &cand : candidates) {
+            std::error_code ec;
+            if (fsys::is_directory(cand, ec)) {
+                fsys::path root(cand);
+                int count = 0;
+                for (auto it = fsys::recursive_directory_iterator(root, ec);
+                     it != fsys::recursive_directory_iterator(); it.increment(ec)) {
+                    if (ec || !it->is_regular_file(ec)) continue;
+                    std::string rel = fsys::relative(it->path(), root, ec).generic_string();
+                    if (ec || rel.empty()) continue;
+                    if (apply_host_file("/" + rel, it->path().string())) count++;
+                }
+                if (count > 0) {
+                    LOG("[fs] romfs language: loaded %d files from %s\n", count, cand.c_str());
+                    applied = true;
+                    break;
+                }
+            } else if (fsys::is_regular_file(cand, ec)) {
+                if (apply_host_file("/message/eu/eue.gmsg", cand)) {
+                    LOG("[fs] romfs language: /message/eu/eue.gmsg <- %s\n", cand.c_str());
+                    applied = true;
+                    break;
+                }
+            }
+        }
+        if (!applied) {
+            LOG("[fs] romfs language: no valid PT-BR translation pack found\n");
         }
     }
     std::sort(romfs_index.begin(), romfs_index.end(), [](auto &a, auto &b) { return a.off < b.off; });

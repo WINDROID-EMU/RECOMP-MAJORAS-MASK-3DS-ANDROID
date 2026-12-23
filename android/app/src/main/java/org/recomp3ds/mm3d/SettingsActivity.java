@@ -212,6 +212,11 @@ public class SettingsActivity extends Activity {
                 hud.put("auto_backup", parseBool(kv.get("auto_backup"), true));
                 root.put("hud", hud);
 
+                JSONObject language = new JSONObject();
+                language.put("language", parseInt(kv.get("language"), 0));
+                language.put("language_pack", kv.getOrDefault("language_pack", ""));
+                root.put("language", language);
+
                 JSONArray drivers = new JSONArray();
                 File[] files = driversDir().listFiles();
                 if (files != null) {
@@ -329,6 +334,16 @@ public class SettingsActivity extends Activity {
                     kv.put("speed", String.valueOf(h.optInt("speed", 100)));
                     kv.put("volume", String.valueOf(h.optInt("volume", 100)));
                     kv.put("auto_backup", h.optBoolean("auto_backup", true) ? "1" : "0");
+                }
+
+                if (root.has("language")) {
+                    JSONObject l = root.getJSONObject("language");
+                    int lang = l.optInt("language", 0);
+                    if (lang < 0 || lang > 5) lang = 0;
+                    kv.put("language", String.valueOf(lang));
+                    if (l.has("language_pack") && !l.optString("language_pack", "").isEmpty()) {
+                        kv.put("language_pack", l.optString("language_pack", ""));
+                    }
                 }
 
                 writeIni(kv);

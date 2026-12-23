@@ -1,6 +1,7 @@
 // cfg: system configuration blocks (language, region, user name, ...).
 #include "../loader.h"
 #include "../service.h"
+#include "../settings.h"
 #include "services.h"
 
 namespace kernel {
@@ -8,6 +9,15 @@ namespace kernel {
 static int cfg_language() {
     // 0 JP, 1 EN, 2 FR, 3 DE, 4 IT, 5 ES, 6 ZH, 7 KO, 8 NL, 9 PT, 10 RU, 11 TW
     if (const char *l = getenv("RECOMP_LANGUAGE")) return atoi(l);
+    if (g_game.program_id == 0x0004000000125600ull) {
+        switch (g_settings.language) {
+        case 2: return 2;  // FR
+        case 3: return 3;  // DE
+        case 4: return 4;  // IT
+        case 5: return 5;  // ES
+        default: return 1; // EN (also used as base for PT-BR overlay)
+        }
+    }
     return 1;
 }
 
