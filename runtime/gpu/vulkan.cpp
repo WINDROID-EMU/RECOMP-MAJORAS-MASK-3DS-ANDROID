@@ -94,6 +94,7 @@ VkPhysicalDeviceProperties props;
 PFN_vkCmdPushDescriptorSetKHR vkPushDescriptors;
 VkFormat depth_format = VK_FORMAT_D32_SFLOAT_S8_UINT;
 bool has_stencil_export = false, has_local_read = false, has_logic_op = false;
+bool has_store_op_none = false, has_lazy_mem = false, has_ms_r2ss = false;
 u32 S = 1;                     // internal resolution scale
 u32 MS = 1;                    // MSAA samples (GPU_MSAA)
 u32 aniso = 1;                 // max anisotropy (GPU_ANISO)
@@ -284,6 +285,38 @@ void barrier(VkCommandBuffer cb) {
     vkCmdPipelineBarrier2(cb, &di);
 }
 
+// lighter barrier between render passes (avoids ALL_COMMANDS drain on TBDR/Adreno GPUs)
+void pass_barrier(VkCommandBuffer cb) {
+    VkMemoryBarrier2 mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+    mb.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT |
+                      VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT |
+                      VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT |
+                      VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+    mb.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT |
+                       VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
+                       VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT |
+                       VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    mb.dstStageMask = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT |
+                      VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT |
+                      VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT |
+                      VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT |
+                      VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+                      VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT |
+                      VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+    mb.dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT |
+                       VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT |
+                       VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                       VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
+                       VK_ACCESS_2_SHADER_READ_BIT |
+                       VK_ACCESS_2_SHADER_WRITE_BIT |
+                       VK_ACCESS_2_TRANSFER_READ_BIT |
+                       VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    di.memoryBarrierCount = 1;
+    di.pMemoryBarriers = &mb;
+    vkCmdPipelineBarrier2(cb, &di);
+}
+
 // the command buffer being recorded (begun if none)
 VkCommandBuffer rec() {
     if (cur) return cur->cb;
@@ -422,13 +455,15 @@ VkImageView level_view(Img &im, u32 l) {
 bool is_depth(VkFormat f) { return f == VK_FORMAT_D32_SFLOAT_S8_UINT || f == VK_FORMAT_D24_UNORM_S8_UINT; }
 
 // a new image, in the GENERAL layout (from the command buffer being recorded on)
-ImgP make_img(u32 w, u32 h, VkFormat fmt, u32 levels, VkImageUsageFlags usage, u32 samples = 1) {
+ImgP make_img(u32 w, u32 h, VkFormat fmt, u32 levels, VkImageUsageFlags usage, u32 samples = 1, bool transient = false,
+              VkImageCreateFlags flags = 0) {
     auto im = std::make_shared<Img>();
     im->w = w;
     im->h = h;
     im->levels = levels;
     im->fmt = fmt;
     VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    ci.flags = flags;
     ci.imageType = VK_IMAGE_TYPE_2D;
     ci.format = fmt;
     ci.extent = {std::max(w, 1u), std::max(h, 1u), 1};
@@ -436,10 +471,11 @@ ImgP make_img(u32 w, u32 h, VkFormat fmt, u32 levels, VkImageUsageFlags usage, u
     ci.arrayLayers = 1;
     ci.samples = (VkSampleCountFlagBits)samples;
     ci.tiling = VK_IMAGE_TILING_OPTIMAL;
-    ci.usage = usage;
+    ci.usage = usage | (transient ? VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT : 0u);
     ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     VmaAllocationCreateInfo ai{};
     ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+    if (transient && has_lazy_mem) ai.preferredFlags = VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT;
     VK_CHECK(vmaCreateImage(vma, &ci, &ai, &im->img, &im->a, nullptr));
     const bool depth = is_depth(fmt);
     const VkImageAspectFlags all = depth ? VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
@@ -914,8 +950,10 @@ GRT &get_rt(u32 addr, u32 w, u32 h, u32 fmt, bool depth) {
     r->fmt = fmt;
     r->depth = depth;
     const VkFormat f = depth ? depth_format : VK_FORMAT_R8G8B8A8_UNORM;
-    r->tex = make_img(w * S, h * S, f, 1, depth ? kDepthUsage : kColorUsage);
-    if (MS > 1)
+    const bool use_r2ss = has_ms_r2ss && MS > 1;
+    const VkImageCreateFlags rt_flags = use_r2ss ? VK_IMAGE_CREATE_MULTISAMPLED_RENDER_TO_SINGLE_SAMPLED_BIT_EXT : 0;
+    r->tex = make_img(w * S, h * S, f, 1, depth ? kDepthUsage : kColorUsage, 1, false, rt_flags);
+    if (MS > 1 && !use_r2ss)
         r->ms = make_img(w * S, h * S, f, 1,
                          depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
                                : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT,
@@ -930,7 +968,10 @@ const Img &get_scratch_depth(u32 w, u32 h) {
     const u64 key = (u64)w << 32 | h;
     auto it = scratch_depth.find(key);
     if (it != scratch_depth.end()) return *it->second;
-    ImgP t = make_img(w * S, h * S, depth_format, 1, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, MS);
+    const bool use_r2ss = has_ms_r2ss && MS > 1;
+    const VkImageCreateFlags sd_flags = use_r2ss ? VK_IMAGE_CREATE_MULTISAMPLED_RENDER_TO_SINGLE_SAMPLED_BIT_EXT : 0;
+    ImgP t = make_img(w * S, h * S, depth_format, 1, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+                      use_r2ss ? 1 : MS, true, sd_flags);
     scratch_depth[key] = t;
     return *t;
 }
@@ -2218,21 +2259,65 @@ bool init_device() {
     auto disabled = [&](const char *f) { return dis && strstr(dis, f); };
     has_stencil_export = has_ext(dep, VK_EXT_SHADER_STENCIL_EXPORT_EXTENSION_NAME) && !disabled("stencil_export");
     if (has_stencil_export) dexts.push_back(VK_EXT_SHADER_STENCIL_EXPORT_EXTENSION_NAME);
+#ifdef VK_KHR_LOAD_STORE_OP_NONE_EXTENSION_NAME
+    if (!disabled("store_op_none") && has_ext(dep, VK_KHR_LOAD_STORE_OP_NONE_EXTENSION_NAME)) {
+        dexts.push_back(VK_KHR_LOAD_STORE_OP_NONE_EXTENSION_NAME);
+        has_store_op_none = true;
+    } else
+#endif
+#ifdef VK_EXT_LOAD_STORE_OP_NONE_EXTENSION_NAME
+    if (!disabled("store_op_none") && has_ext(dep, VK_EXT_LOAD_STORE_OP_NONE_EXTENSION_NAME)) {
+        dexts.push_back(VK_EXT_LOAD_STORE_OP_NONE_EXTENSION_NAME);
+        has_store_op_none = true;
+    } else
+#endif
+#ifdef VK_QCOM_RENDER_PASS_STORE_OPS_EXTENSION_NAME
+    if (!disabled("store_op_none") && has_ext(dep, VK_QCOM_RENDER_PASS_STORE_OPS_EXTENSION_NAME)) {
+        dexts.push_back(VK_QCOM_RENDER_PASS_STORE_OPS_EXTENSION_NAME);
+        has_store_op_none = true;
+    } else
+#endif
+    {
+        has_store_op_none = false;
+    }
+#ifdef VK_EXT_MULTISAMPLED_RENDER_TO_SINGLE_SAMPLED_EXTENSION_NAME
+    const bool ms_r2ss_ext = !disabled("ms_r2ss") && has_ext(dep, VK_EXT_MULTISAMPLED_RENDER_TO_SINGLE_SAMPLED_EXTENSION_NAME);
+#else
+    const bool ms_r2ss_ext = false;
+#endif
+    {
+        VkPhysicalDeviceMemoryProperties mp{};
+        vkGetPhysicalDeviceMemoryProperties(phys, &mp);
+        for (u32 i = 0; i < mp.memoryTypeCount; i++) {
+            if (mp.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT) {
+                has_lazy_mem = true;
+                break;
+            }
+        }
+    }
     if (has_ext(dep, "VK_KHR_portability_subset")) dexts.push_back("VK_KHR_portability_subset");
     // features
 #ifdef VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME
     VkPhysicalDeviceDynamicRenderingLocalReadFeaturesKHR lrf{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_LOCAL_READ_FEATURES_KHR};
+#endif
+#ifdef VK_EXT_MULTISAMPLED_RENDER_TO_SINGLE_SAMPLED_EXTENSION_NAME
+    VkPhysicalDeviceMultisampledRenderToSingleSampledFeaturesEXT msr2ssf{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTISAMPLED_RENDER_TO_SINGLE_SAMPLED_FEATURES_EXT};
 #endif
     VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
     VkPhysicalDeviceVulkan12Features f12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
     VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
     f2.pNext = &f12;
     f12.pNext = &f13;
+    void **f_tail = &f13.pNext;
 #ifdef VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME
     const bool lr_ext = has_ext(dep, VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME);
-    if (lr_ext) f13.pNext = &lrf;
+    if (lr_ext) { *f_tail = &lrf; f_tail = &lrf.pNext; }
 #else
     const bool lr_ext = false;
+#endif
+#ifdef VK_EXT_MULTISAMPLED_RENDER_TO_SINGLE_SAMPLED_EXTENSION_NAME
+    if (ms_r2ss_ext) { *f_tail = &msr2ssf; f_tail = &msr2ssf.pNext; }
 #endif
     vkGetPhysicalDeviceFeatures2(phys, &f2);
     if (!f13.dynamicRendering || !f13.synchronization2 || !f12.timelineSemaphore ||
@@ -2248,6 +2333,27 @@ bool init_device() {
     VkPhysicalDeviceDynamicRenderingLocalReadFeaturesKHR elr{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_LOCAL_READ_FEATURES_KHR};
 #else
     has_local_read = false;
+#endif
+#ifdef VK_EXT_MULTISAMPLED_RENDER_TO_SINGLE_SAMPLED_EXTENSION_NAME
+    has_ms_r2ss = ms_r2ss_ext && msr2ssf.multisampledRenderToSingleSampled;
+    VkPhysicalDeviceMultisampledRenderToSingleSampledFeaturesEXT emsr2ss{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTISAMPLED_RENDER_TO_SINGLE_SAMPLED_FEATURES_EXT};
+    if (has_ms_r2ss) {
+        // Verify driver actually supports the flag on our color RT format + usage flags
+        VkPhysicalDeviceImageFormatInfo2 ifi{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2};
+        ifi.format = VK_FORMAT_R8G8B8A8_UNORM;
+        ifi.type = VK_IMAGE_TYPE_2D;
+        ifi.tiling = VK_IMAGE_TILING_OPTIMAL;
+        ifi.usage = kColorUsage;
+        ifi.flags = VK_IMAGE_CREATE_MULTISAMPLED_RENDER_TO_SINGLE_SAMPLED_BIT_EXT;
+        VkImageFormatProperties2 ifp{VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2};
+        if (vkGetPhysicalDeviceImageFormatProperties2(phys, &ifi, &ifp) != VK_SUCCESS) {
+            LOG("gpu vulkan: ms_r2ss not supported for RGBA8 color RT usage; falling back to separate MS buffer\n");
+            has_ms_r2ss = false;
+        }
+    }
+#else
+    has_ms_r2ss = false;
 #endif
     VkPhysicalDeviceVulkan13Features e13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
     VkPhysicalDeviceVulkan12Features e12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
@@ -2268,11 +2374,21 @@ bool init_device() {
     e2.features.samplerAnisotropy = f2.features.samplerAnisotropy;
     e2.features.shaderStorageImageMultisample = f2.features.shaderStorageImageMultisample;
     e2.features.sampleRateShading = f2.features.sampleRateShading;
+    void **e_tail = &e13.pNext;
 #ifdef VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME
     if (has_local_read) {
         dexts.push_back(VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME);
         elr.dynamicRenderingLocalRead = VK_TRUE;
-        e13.pNext = &elr;
+        *e_tail = &elr;
+        e_tail = &elr.pNext;
+    }
+#endif
+#ifdef VK_EXT_MULTISAMPLED_RENDER_TO_SINGLE_SAMPLED_EXTENSION_NAME
+    if (has_ms_r2ss) {
+        dexts.push_back(VK_EXT_MULTISAMPLED_RENDER_TO_SINGLE_SAMPLED_EXTENSION_NAME);
+        emsr2ss.multisampledRenderToSingleSampled = VK_TRUE;
+        *e_tail = &emsr2ss;
+        e_tail = &emsr2ss.pNext;
     }
 #endif
     // A second queue is reserved for SDL's renderer when presenting on this device. Single-queue families
@@ -2550,6 +2666,8 @@ bool vk_init() {
         props.deviceName, nv ? dv >> 22 : VK_API_VERSION_MAJOR(dv), nv ? (dv >> 14) & 0xff : VK_API_VERSION_MINOR(dv),
         nv ? (dv >> 6) & 0xff : VK_API_VERSION_PATCH(dv), scale_fixed ? "" : "auto, now ", S, MS, aniso,
         has_logic_op ? "" : ", no logic ops", has_local_read ? "" : ", no blending in shaders");
+    LOG("gpu vulkan: TBDR/GMEM features: lazy_mem=%d store_op_none=%d local_read=%d ms_r2ss=%d\n",
+        has_lazy_mem ? 1 : 0, has_store_op_none ? 1 : 0, has_local_read ? 1 : 0, has_ms_r2ss ? 1 : 0);
     if (!has_stencil_export && MS > 1) LOG("gpu vulkan: no stencil export: MSAA stencil restored a bit at a time\n");
     pipelines_init();
     return true;
@@ -2949,21 +3067,47 @@ void vk_flush(const RTConfig &rt, const MBatch &mb) {
 
     // the pass: with MSAA it draws into the multisampled targets and resolves them into the single-sample ones; a
     // multisampled target older than its resolved copy (guest memory uploaded since) is restored from it first
-    const bool msaa = MS > 1;
+    const bool use_r2ss = (MS > 1) && has_ms_r2ss;
+    const bool msaa = (MS > 1) && !use_r2ss;
     const bool restore_c = msaa && !cla.clear && !col.ms_valid;
     const bool restore_d = msaa && dep && !dla.clear && !dep->ms_valid;
+    // Pre-scan draws to determine which attachments are written and the tight renderArea (saves Adreno GMEM bandwidth)
+    bool any_writes_color = cla.clear || restore_c;
+    bool any_writes_depth = dla.clear || restore_d;
+    bool has_sc_union = false;
+    s32 u_x0 = (s32)(rt.w * S), u_y0 = (s32)(H * S), u_x1 = 0, u_y1 = 0;
+    for (const Prep &pr : preps) {
+        const DrawState &ds = *pr.seg->ds;
+        if (ds.color_write) any_writes_color = true;
+        if (ds.depth_write || (ds.stencil && ds.st_mask_w)) any_writes_depth = true;
+        if (!cla.clear && !dla.clear && !restore_c && !restore_d) {
+            const s32 sx0 = std::max<s32>(0, pr.sc.offset.x);
+            const s32 sy0 = std::max<s32>(0, pr.sc.offset.y);
+            const s32 sx1 = std::min<s32>((s32)(rt.w * S), pr.sc.offset.x + (s32)pr.sc.extent.width);
+            const s32 sy1 = std::min<s32>((s32)(H * S), pr.sc.offset.y + (s32)pr.sc.extent.height);
+            if (sx1 > sx0 && sy1 > sy0) {
+                u_x0 = std::min(u_x0, sx0);
+                u_y0 = std::min(u_y0, sy0);
+                u_x1 = std::max(u_x1, sx1);
+                u_y1 = std::max(u_y1, sy1);
+                has_sc_union = true;
+            }
+        }
+    }
+    const bool skip_color_store = !any_writes_color && has_store_op_none;
+    const bool skip_depth_store = dep && !any_writes_depth && has_store_op_none;
     VkCommandBuffer cb = rec();
-    barrier(cb);
+    pass_barrier(cb);
     VkRenderingAttachmentInfo ca{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
     ca.imageView = msaa ? col.ms->view : col.tex->view;
     ca.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
     ca.loadOp = cla.clear ? VK_ATTACHMENT_LOAD_OP_CLEAR : restore_c ? VK_ATTACHMENT_LOAD_OP_DONT_CARE : VK_ATTACHMENT_LOAD_OP_LOAD;
-    ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    ca.storeOp = skip_color_store ? VK_ATTACHMENT_STORE_OP_NONE : VK_ATTACHMENT_STORE_OP_STORE;
     ca.clearValue.color.float32[0] = (cla.color & 255) / 255.0f;
     ca.clearValue.color.float32[1] = ((cla.color >> 8) & 255) / 255.0f;
     ca.clearValue.color.float32[2] = ((cla.color >> 16) & 255) / 255.0f;
     ca.clearValue.color.float32[3] = (cla.color >> 24) / 255.0f;
-    if (msaa) {
+    if (msaa && !skip_color_store) {
         ca.resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT;
         ca.resolveImageView = col.tex->view;
         ca.resolveImageLayout = VK_IMAGE_LAYOUT_GENERAL;
@@ -2973,9 +3117,9 @@ void vk_flush(const RTConfig &rt, const MBatch &mb) {
     if (dep) {
         da.imageView = msaa ? dep->ms->view : dep->tex->view;
         da.loadOp = dla.clear ? VK_ATTACHMENT_LOAD_OP_CLEAR : restore_d ? VK_ATTACHMENT_LOAD_OP_DONT_CARE : VK_ATTACHMENT_LOAD_OP_LOAD;
-        da.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        da.storeOp = skip_depth_store ? VK_ATTACHMENT_STORE_OP_NONE : VK_ATTACHMENT_STORE_OP_STORE;
         da.clearValue.depthStencil = {dla.depth, dla.stencil};
-        if (msaa) {
+        if (msaa && !skip_depth_store) {
             da.resolveMode = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
             da.resolveImageView = dep->tex->view;
             da.resolveImageLayout = VK_IMAGE_LAYOUT_GENERAL;
@@ -2987,13 +3131,25 @@ void vk_flush(const RTConfig &rt, const MBatch &mb) {
         da.clearValue.depthStencil = {1.0f, 0};
     }
     VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
-    ri.renderArea = {{0, 0}, {rt.w * S, H * S}};
+#ifdef VK_EXT_MULTISAMPLED_RENDER_TO_SINGLE_SAMPLED_EXTENSION_NAME
+    VkMultisampledRenderToSingleSampledInfoEXT ms_r2ss_info{
+        VK_STRUCTURE_TYPE_MULTISAMPLED_RENDER_TO_SINGLE_SAMPLED_INFO_EXT};
+    if (use_r2ss) {
+        ms_r2ss_info.multisampledRenderToSingleSampledEnable = VK_TRUE;
+        ms_r2ss_info.rasterizationSamples = (VkSampleCountFlagBits)MS;
+        ri.pNext = &ms_r2ss_info;
+    }
+#endif
+    const VkRect2D full = {{0, 0}, {rt.w * S, H * S}};
+    const bool tight_area = has_sc_union && u_x1 > u_x0 && u_y1 > u_y0 &&
+                            (u_x0 > 0 || u_y0 > 0 || (u32)(u_x1 - u_x0) < full.extent.width ||
+                             (u32)(u_y1 - u_y0) < full.extent.height);
+    ri.renderArea = tight_area ? VkRect2D{{u_x0, u_y0}, {(u32)(u_x1 - u_x0), (u32)(u_y1 - u_y0)}} : full;
     ri.layerCount = 1;
     ri.colorAttachmentCount = 1;
     ri.pColorAttachments = &ca;
     ri.pDepthAttachment = &da;
     ri.pStencilAttachment = &da;
-    const VkRect2D full = {{0, 0}, {rt.w * S, H * S}};
     auto begin = [&] {
         vkCmdBeginRendering(cb, &ri);
         vkCmdSetScissor(cb, 0, 1, &full);
@@ -3075,7 +3231,7 @@ void vk_flush(const RTConfig &rt, const MBatch &mb) {
             }
         }
         vkCmdEndRendering(cb);
-        barrier(cb);
+        pass_barrier(cb);
         if (restore_c) ca.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
         if (restore_d) da.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
     }
@@ -3234,8 +3390,10 @@ void vk_flush(const RTConfig &rt, const MBatch &mb) {
         if (dep && dep->gpu_newer) write_back_depth(*dep);
     }
     if (g_stats)
-        LOG("gpu vulkan: flush %zu tris: prepare+encode %.2f ms%s%s%s\n", mb.idx.size() / 3, now_ms() - t0,
-            eager_writeback ? " (eager write-back)" : "", restore_c ? ", colour restored" : "", restore_d ? ", depth restored" : "");
+        LOG("gpu vulkan: flush %zu tris: prepare+encode %.2f ms%s%s%s%s%s%s\n", mb.idx.size() / 3, now_ms() - t0,
+            eager_writeback ? " (eager write-back)" : "", restore_c ? ", colour restored" : "", restore_d ? ", depth restored" : "",
+            skip_color_store ? ", color store=NONE" : "", skip_depth_store ? ", depth store=NONE" : "",
+            tight_area ? ", tight renderArea" : "");
 }
 
 void vk_poll() {
