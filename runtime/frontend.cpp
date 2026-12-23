@@ -218,7 +218,7 @@ static float bottom_cover = 1, bottom_opaque = 1;  // fractions of samples with 
 static int shown_layout() { return window2 ? 1 : layout; }
 // Metal internal resolution: 0 auto (from the window size), 1-4 fixed; F3 cycles; -1 without Metal
 static int scale_mode = -1;
-constexpr int kMaxAutoScale = 4;
+constexpr int kMaxAutoScale = 6;
 
 static void apply_layout() {
     const ScreenLayout &l = layouts[shown_layout()];
@@ -512,7 +512,7 @@ static void update_auto_scale() {
 
 static void cycle_scale() {
     if (scale_mode < 0) return;
-    scale_mode = (scale_mode + 1) % 5;
+    scale_mode = (scale_mode + 1) % 7;
     if (scale_mode) gpu::set_scale(scale_mode);
     LOG("frontend: internal resolution %s\n", scale_mode ? std::to_string(scale_mode).append("x").c_str() : "auto");
 }
@@ -1294,6 +1294,12 @@ static void present() {
     SDL_RenderClear(renderer);
     place_screens();
     const Placement &pl = placement;
+    {
+        const float top_aspect = pl.top.w / std::max(1.0f, pl.top.h);
+        const bool ws = g_settings.widescreen && g_settings.fill_screen && !window2 && top_aspect > 1.68f;
+        g_widescreen_x_scale.store(ws ? std::clamp((400.0f / 240.0f) / top_aspect, 0.4f, 1.0f) : 1.0f,
+                                   std::memory_order_relaxed);
+    }
     const float f = present_factor();
     gpu::set_key_black_bottom(onescreen::active());
     onescreen::set_state(single_layout() && profile::onescreen() && !window2, pl.top,

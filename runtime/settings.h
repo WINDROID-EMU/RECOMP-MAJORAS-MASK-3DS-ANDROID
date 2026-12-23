@@ -1,6 +1,7 @@
 // Per-game user settings (<save dir>/<title id>/settings.ini), changed from the in-game menu (runtime/menu.mm).
 // Environment variables given at launch (GPU_MSAA, GPU_ANISO, ...) take precedence over the file.
 #pragma once
+#include <atomic>
 #include <string>
 #include <vector>
 
@@ -57,9 +58,10 @@ struct Settings {
     int fov = 100;                 // field of view scale in percent (70..200; 100 = game default)
     // virtual touch controls customization
     int touch_scale = 100;         // percent (50..180)
-    int touch_opacity = 85;        // percent (15..100)
+    int touch_opacity = 78;        // percent (20..100)
     bool touch_custom = false;     // true when any control was dragged in the editor
     int touch_pos[13][2] = {};     // normalized (0..1000) centers: A,B,X,Y,L,ZL,R,ZR,START,SELECT,PAD,PAD2,DPAD
+    int touch_size[13] = {100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100};  // percent (60..160)
     // top-screen HUD customization (MM3D)
     int hud_scale = 100;           // percent (50..180)
     int hud_opacity = 100;         // percent (15..100)
@@ -68,9 +70,13 @@ struct Settings {
     int hud_pos[5][2] = {};        // normalized (0..1000) anchors: hearts, magic, rupees, dpad, map
     int language = 0;              // MM3D language: 0 EN, 1 PT-BR, 2 FR, 3 DE, 4 IT, 5 ES
     std::string language_pack;     // path to a translated dir or gmsg (empty: auto)
+    bool widescreen = true;        // true 3D widescreen when fill_screen is enabled (16:9 / 20:9 without stretching UI)
+    int post_fx = 1;               // 0 off, 1 CAS sharpening, 2 CAS + OLED vibrance/contrast
+    bool smooth_alpha = true;      // MSAA alpha-to-coverage for alpha-tested 3D geometry
 };
 
 extern Settings g_settings;
+extern std::atomic<float> g_widescreen_x_scale;
 
 void settings_load();  // also exports the launch-time settings to the GPU backend's environment variables
 void settings_save();

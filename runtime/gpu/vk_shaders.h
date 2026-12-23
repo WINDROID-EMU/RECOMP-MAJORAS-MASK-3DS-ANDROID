@@ -24,7 +24,7 @@ layout(push_constant) uniform VsDraw {
     vec4 rt;    // w, h, depth scale, depth offset
     vec4 vp;    // viewport half width, half height, x, y
     vec4 clip;  // user clip plane
-    uvec4 flags;  // x: user clip plane enabled, y: float bits of 3D FOV scale (0 = 1.0)
+    uvec4 flags;  // x: user clip plane enabled, y: float bits of 3D FOV scale (0 = 1.0), z: widescreen X scale (0 = 1.0)
 } D;
 layout(location = 0) out vec4 v_color;
 layout(location = 1) out vec4 v_tc01;
@@ -39,10 +39,15 @@ void main() {
     const uint i = idx[vid];
     float x = V(i, 0u), y = V(i, 1u);
     const float z = V(i, 2u), w = V(i, 3u);
-    if (D.flags.y != 0u && abs(w - 1.0) > 0.05) {
-        const float fs = uintBitsToFloat(D.flags.y);
-        x *= fs;
-        y *= fs;
+    if (abs(w - 1.0) > 0.05) {
+        if (D.flags.y != 0u) {
+            const float fs = uintBitsToFloat(D.flags.y);
+            x *= fs;
+            y *= fs;
+        }
+        if (D.flags.z != 0u) {
+            x *= uintBitsToFloat(D.flags.z);
+        }
     }
     vec4 pos;
     float px, py;
@@ -314,7 +319,7 @@ uvec4 g_decode_bytes(uint f, uint p0, uint p1, uint p2, uint p3) {
         else { G_WR8(B, oo, v & 255u); G_WR8(B, oo + 1u, (v >> 8) & 255u); } } }
 )";
 
-// upright display image: p = texture width, rows used, flip (bit 0) and black keyed out (bit 1), first row
+// upright display image: p = texture width, rows used, flags (bit 0: flip, bit 1: black key, bit 2: CAS sharpen, bit 3: OLED vibrance), first row
 static const char *const kVkRotGLSL = R"(
 layout(set = 0, binding = 4, rgba8) uniform readonly image2D src;
 layout(std430, set = 0, binding = 0) writeonly buffer B0 { uint dst[]; };
@@ -323,7 +328,31 @@ void main() {
     if (gid.x >= p.y || gid.y >= p.x) return;
     const uint row = ((p.z & 1u) != 0u ? p.y - 1u - gid.x : gid.x) + p.w;
     const uint col = p.x - 1u - gid.y;
-    const uvec4 b = uvec4(round_away(clamp(imageLoad(src, ivec2(col, row)), 0.0, 1.0) * 255.0));
+    const ivec2 pt = ivec2(col, row);
+    vec4 px = clamp(imageLoad(src, pt), 0.0, 1.0);
+    if ((p.z & 4u) != 0u) {
+        // Single-pass FidelityFX CAS-inspired contrast-adaptive sharpening
+        const ivec2 sz = imageSize(src) - ivec2(1);
+        const vec3 cN = clamp(imageLoad(src, clamp(pt + ivec2(0, -1), ivec2(0), sz)).rgb, 0.0, 1.0);
+        const vec3 cS = clamp(imageLoad(src, clamp(pt + ivec2(0,  1), ivec2(0), sz)).rgb, 0.0, 1.0);
+        const vec3 cW = clamp(imageLoad(src, clamp(pt + ivec2(-1, 0), ivec2(0), sz)).rgb, 0.0, 1.0);
+        const vec3 cE = clamp(imageLoad(src, clamp(pt + ivec2( 1, 0), ivec2(0), sz)).rgb, 0.0, 1.0);
+        const vec3 mn = min(px.rgb, min(min(cN, cS), min(cW, cE)));
+        const vec3 mx = max(px.rgb, max(max(cN, cS), max(cW, cE)));
+        const vec3 amp = clamp(min(mn, 1.0 - mx) / max(mx, vec3(1e-4)), 0.0, 1.0);
+        const vec3 w = sqrt(amp) * (-0.14);
+        px.rgb = clamp((px.rgb + (cN + cS + cW + cE) * w) / (1.0 + 4.0 * w), 0.0, 1.0);
+    }
+    if ((p.z & 8u) != 0u) {
+        // Subtle OLED contrast + midtone vibrance
+        const float luma = dot(px.rgb, vec3(0.2126, 0.7152, 0.0722));
+        const float sat = max(px.r, max(px.g, px.b)) - min(px.r, min(px.g, px.b));
+        const float vib = 1.0 + 0.14 * (1.0 - sat);
+        vec3 col3 = mix(vec3(luma), px.rgb, vib);
+        col3 = clamp((col3 - 0.5) * 1.06 + 0.5, 0.0, 1.0);
+        px.rgb = col3;
+    }
+    const uvec4 b = uvec4(round_away(px * 255.0));
     uint a = b.a;
     if ((p.z & 2u) != 0u) {
         a = min(255u, a * 17u / 10u);

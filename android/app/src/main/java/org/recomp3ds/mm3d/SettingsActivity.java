@@ -27,6 +27,9 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.lang.ref.WeakReference;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -37,6 +40,15 @@ public class SettingsActivity extends Activity {
     private static final int REQ_PICK_DRIVER = 2001;
     private static final int REQ_PICK_TEXPACK = 2002;
     private static final String TITLE_ID = "0004000000125600";
+    private static final String TEXPACK_DOWNLOAD_URL =
+        "https://github.com/WINDROID-EMU/MM3D/releases/download/v1.0/MM.3D.4K.3.0b.1080p.zip";
+    private static final String TEXPACK_DOWNLOAD_NAME = "MM3D_HD_1080p";
+
+    private static volatile boolean texPackDownloading = false;
+    private static volatile boolean texPackCancelRequested = false;
+    private static volatile int texPackProgress = 0;
+    private static volatile String texPackStatus = "";
+    private static WeakReference<SettingsActivity> activeInstance = new WeakReference<>(null);
 
     private WebView webView;
     private SharedPreferences prefs;
@@ -147,6 +159,9 @@ public class SettingsActivity extends Activity {
                 video.put("gpu_perf", kv.getOrDefault("gpu_perf", "0"));
                 video.put("fov", parseInt(kv.get("fov"), 100));
                 video.put("fill_screen", parseBool(kv.get("fill_screen"), true));
+                video.put("widescreen", parseBool(kv.get("widescreen"), true));
+                video.put("post_fx", kv.getOrDefault("post_fx", "1"));
+                video.put("smooth_alpha", parseBool(kv.get("smooth_alpha"), true));
                 video.put("unlock_fps", parseBool(kv.get("unlock_fps"), false));
 
                 boolean disabled = prefs.getBoolean(LauncherActivity.KEY_DRIVER_DISABLED, false);
@@ -244,6 +259,12 @@ public class SettingsActivity extends Activity {
                     }
                 }
                 root.put("texPacks", texPacks);
+
+                JSONObject dl = new JSONObject();
+                dl.put("active", texPackDownloading);
+                dl.put("progress", texPackProgress);
+                dl.put("status", texPackStatus == null ? "" : texPackStatus);
+                root.put("texPackDownload", dl);
                 return root.toString();
             } catch (Exception e) {
                 return "{}";
@@ -266,6 +287,9 @@ public class SettingsActivity extends Activity {
                     kv.put("gpu_perf", String.valueOf(v.optInt("gpu_perf", 0)));
                     kv.put("fov", String.valueOf(v.optInt("fov", 100)));
                     kv.put("fill_screen", v.optBoolean("fill_screen", true) ? "1" : "0");
+                    kv.put("widescreen", v.optBoolean("widescreen", true) ? "1" : "0");
+                    kv.put("post_fx", String.valueOf(v.optInt("post_fx", 1)));
+                    kv.put("smooth_alpha", v.optBoolean("smooth_alpha", true) ? "1" : "0");
                     kv.put("unlock_fps", v.optBoolean("unlock_fps", false) ? "1" : "0");
 
                     String drv = v.optString("driver", "system");
@@ -363,6 +387,17 @@ public class SettingsActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void downloadTexPack() {
+            startTexPackDownload();
+        }
+
+        @JavascriptInterface
+        public void cancelTexPackDownload() {
+            texPackCancelRequested = true;
+            notifyTexPackProgress(texPackProgress, "Cancelando...", texPackDownloading);
+        }
+
+        @JavascriptInterface
         public void pickDriver() {
             runOnUiThread(() -> {
                 Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
@@ -395,9 +430,188 @@ public class SettingsActivity extends Activity {
         }
     }
 
+    private static void notifyTexPackProgress(int progress, String status, boolean active) {
+        texPackProgress = progress;
+        texPackStatus = status;
+        texPackDownloading = active;
+        SettingsActivity inst = activeInstance.get();
+        if (inst == null || inst.webView == null) return;
+        final String safeStatus = status.replace("\\", "\\\\").replace("'", "\\'");
+        inst.runOnUiThread(() -> {
+            if (inst.webView != null) {
+                inst.webView.evaluateJavascript(
+                    "window.onTexPackDownloadProgress && window.onTexPackDownloadProgress("
+                        + progress + ",'" + safeStatus + "'," + (active ? "true" : "false") + ");",
+                    null);
+            }
+        });
+    }
+
+    private static HttpURLConnection openWithRedirects(String urlStr) throws Exception {
+        String current = urlStr;
+        for (int i = 0; i < 8; i++) {
+            HttpURLConnection conn = (HttpURLConnection) new URL(current).openConnection();
+            conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(20000);
+            conn.setReadTimeout(30000);
+            conn.setRequestProperty("User-Agent", "MM3D-Recomp-Android");
+            int code = conn.getResponseCode();
+            if (code == HttpURLConnection.HTTP_MOVED_PERM
+                || code == HttpURLConnection.HTTP_MOVED_TEMP
+                || code == HttpURLConnection.HTTP_SEE_OTHER
+                || code == 307 || code == 308) {
+                String loc = conn.getHeaderField("Location");
+                conn.disconnect();
+                if (loc == null || loc.isEmpty()) throw new Exception("Redirect sem destino");
+                current = loc;
+                continue;
+            }
+            if (code < 200 || code >= 300) {
+                conn.disconnect();
+                throw new Exception("HTTP " + code);
+            }
+            return conn;
+        }
+        throw new Exception("Muitos redirecionamentos");
+    }
+
+    private void startTexPackDownload() {
+        if (texPackDownloading) {
+            notifyTexPackProgress(texPackProgress, texPackStatus, true);
+            return;
+        }
+        texPackCancelRequested = false;
+        texPackDownloading = true;
+        final File dstBase = texturesDir();
+        final File dstRoot = new File(dstBase, TEXPACK_DOWNLOAD_NAME);
+        final File tmpZip = new File(dstBase, ".tmp_mm3d_hd_1080p.zip");
+        final android.content.Context appCtx = getApplicationContext();
+        final File iniFile = settingsFile();
+
+        notifyTexPackProgress(0, "Conectando...", true);
+        new Thread(() -> {
+            HttpURLConnection conn = null;
+            try {
+                conn = openWithRedirects(TEXPACK_DOWNLOAD_URL);
+                long total = conn.getContentLengthLong();
+                try (InputStream in = conn.getInputStream();
+                     OutputStream out = new FileOutputStream(tmpZip)) {
+                    byte[] buf = new byte[64 * 1024];
+                    long done = 0;
+                    int lastPct = -1;
+                    long lastUi = 0;
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        if (texPackCancelRequested) {
+                            throw new InterruptedException("Cancelado");
+                        }
+                        out.write(buf, 0, n);
+                        done += n;
+                        long now = System.currentTimeMillis();
+                        int pct = total > 0 ? (int) Math.min(99, (done * 100L) / total) : 0;
+                        if (pct != lastPct || now - lastUi > 400) {
+                            lastPct = pct;
+                            lastUi = now;
+                            String mbDone = String.format(java.util.Locale.US, "%.1f", done / (1024.0 * 1024.0));
+                            String msg = total > 0
+                                ? "Baixando: " + mbDone + " / " + String.format(java.util.Locale.US, "%.1f", total / (1024.0 * 1024.0)) + " MB (" + pct + "%)"
+                                : "Baixando: " + mbDone + " MB";
+                            notifyTexPackProgress(pct, msg, true);
+                        }
+                    }
+                }
+                conn.disconnect();
+                conn = null;
+
+                if (texPackCancelRequested) throw new InterruptedException("Cancelado");
+
+                notifyTexPackProgress(100, "Extraindo texturas...", true);
+                if (!dstRoot.exists()) dstRoot.mkdirs();
+                int extracted = 0;
+                long lastUi = 0;
+                try (ZipInputStream zis = new ZipInputStream(new FileInputStream(tmpZip))) {
+                    ZipEntry e;
+                    byte[] buf = new byte[64 * 1024];
+                    while ((e = zis.getNextEntry()) != null) {
+                        if (texPackCancelRequested) throw new InterruptedException("Cancelado");
+                        if (e.isDirectory()) continue;
+                        String entryName = e.getName().replace('\\', '/');
+                        if (entryName.contains("..")) continue;
+                        String lower = entryName.toLowerCase();
+                        if (!lower.endsWith(".png") && !lower.endsWith(".json")) continue;
+                        File outFile = new File(dstRoot, entryName);
+                        File parent = outFile.getParentFile();
+                        if (parent != null && !parent.exists()) parent.mkdirs();
+                        try (OutputStream out = new FileOutputStream(outFile)) {
+                            int n;
+                            while ((n = zis.read(buf)) > 0) out.write(buf, 0, n);
+                        }
+                        extracted++;
+                        long now = System.currentTimeMillis();
+                        if (now - lastUi > 350) {
+                            lastUi = now;
+                            notifyTexPackProgress(100, "Extraindo: " + extracted + " arquivos...", true);
+                        }
+                    }
+                }
+                tmpZip.delete();
+
+                if (extracted > 0) {
+                    Map<String, String> kv = new LinkedHashMap<>();
+                    if (iniFile.isFile()) {
+                        try (BufferedReader br = new BufferedReader(new InputStreamReader(new FileInputStream(iniFile), StandardCharsets.UTF_8))) {
+                            String line;
+                            while ((line = br.readLine()) != null) {
+                                line = line.trim();
+                                if (line.isEmpty() || line.startsWith("#")) continue;
+                                int eq = line.indexOf('=');
+                                if (eq > 0) kv.put(line.substring(0, eq).trim(), line.substring(eq + 1).trim());
+                            }
+                        } catch (Exception ignored) {}
+                    }
+                    kv.put("tex_pack", TEXPACK_DOWNLOAD_NAME);
+                    StringBuilder sb = new StringBuilder("# written by settings UI\n");
+                    for (Map.Entry<String, String> me : kv.entrySet()) {
+                        sb.append(me.getKey()).append('=').append(me.getValue()).append('\n');
+                    }
+                    try (OutputStream out = new FileOutputStream(iniFile)) {
+                        out.write(sb.toString().getBytes(StandardCharsets.UTF_8));
+                    } catch (Exception ignored) {}
+
+                    final int count = extracted;
+                    notifyTexPackProgress(100, "Concluído (" + count + " arquivos)!", false);
+                    SettingsActivity inst = activeInstance.get();
+                    if (inst != null) {
+                        inst.runOnUiThread(() -> {
+                            if (inst.webView != null) {
+                                inst.webView.evaluateJavascript("window.onTexPackUpdated('" + TEXPACK_DOWNLOAD_NAME + "');", null);
+                            }
+                            Toast.makeText(inst, "Texturas HD instaladas (" + count + " arquivos)", Toast.LENGTH_LONG).show();
+                        });
+                    } else {
+                        new android.os.Handler(android.os.Looper.getMainLooper()).post(() ->
+                            Toast.makeText(appCtx, "Texturas HD instaladas (" + count + " arquivos)", Toast.LENGTH_LONG).show());
+                    }
+                } else {
+                    notifyTexPackProgress(0, "Erro: nenhum arquivo .png encontrado no .zip", false);
+                }
+            } catch (InterruptedException ie) {
+                tmpZip.delete();
+                notifyTexPackProgress(0, "Download cancelado", false);
+            } catch (Exception ex) {
+                tmpZip.delete();
+                String err = ex.getMessage() != null ? ex.getMessage() : "falha na conexão";
+                notifyTexPackProgress(0, "Erro ao baixar: " + err, false);
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        }, "texpack-downloader").start();
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        activeInstance = new WeakReference<>(this);
         setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
         applyImmersiveFullscreen();
         prefs = getSharedPreferences(LauncherActivity.PREFS_NAME, MODE_PRIVATE);
@@ -417,9 +631,16 @@ public class SettingsActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        activeInstance = new WeakReference<>(this);
         // Mantém a rotação baseada no sensor do aparelho (landscape) ao voltar do app em segundo plano
         setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
         applyImmersiveFullscreen();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (activeInstance.get() == this) activeInstance.clear();
+        super.onDestroy();
     }
 
     @Override
@@ -466,7 +687,8 @@ public class SettingsActivity extends Activity {
                             if (e.isDirectory()) continue;
                             String entryName = e.getName().replace('\\', '/');
                             if (entryName.contains("..")) continue;
-                            if (!entryName.toLowerCase().endsWith(".png")) continue;
+                            String lower = entryName.toLowerCase();
+                            if (!lower.endsWith(".png") && !lower.endsWith(".json")) continue;
                             File outFile = new File(dstRoot, entryName);
                             File parent = outFile.getParentFile();
                             if (parent != null && !parent.exists()) parent.mkdirs();

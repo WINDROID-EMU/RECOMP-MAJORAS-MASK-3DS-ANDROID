@@ -17,6 +17,7 @@
 namespace fs = std::filesystem;
 
 Settings g_settings;
+std::atomic<float> g_widescreen_x_scale{1.0f};
 
 static std::string settings_path() { return kernel::save_root() + "/settings.ini"; }
 
@@ -77,6 +78,10 @@ void settings_load() {
         snprintf(key, sizeof key, "touch_pos_%d", i);
         auto it = kv.find(key);
         if (it != kv.end()) sscanf(it->second.c_str(), "%d,%d", &s.touch_pos[i][0], &s.touch_pos[i][1]);
+        snprintf(key, sizeof key, "touch_size_%d", i);
+        auto it2 = kv.find(key);
+        if (it2 != kv.end()) s.touch_size[i] = std::clamp(atoi(it2->second.c_str()), 60, 160);
+        else s.touch_size[i] = 100;
     }
     num("hud_scale", s.hud_scale);
     num("hud_opacity", s.hud_opacity);
@@ -92,7 +97,11 @@ void settings_load() {
     s.language = std::clamp(s.language, 0, 5);
     if (auto it = kv.find("language_pack"); it != kv.end()) s.language_pack = it->second;
     else s.language_pack.clear();
-    s.scale = std::clamp(s.scale, 0, 4);
+    num("widescreen", s.widescreen);
+    num("post_fx", s.post_fx);
+    s.post_fx = std::clamp(s.post_fx, 0, 2);
+    num("smooth_alpha", s.smooth_alpha);
+    s.scale = std::clamp(s.scale, 0, 6);
     s.gpu_perf = std::clamp(s.gpu_perf, 0, 3);
     s.layout = std::max(s.layout, 0);  // (the frontend clamps it to its layouts)
     s.speed = std::clamp(s.speed, 25, 400);
@@ -100,7 +109,7 @@ void settings_load() {
     s.aim_speed = std::clamp(s.aim_speed, 25, 400);
     s.fov = std::clamp(s.fov, 70, 200);
     s.touch_scale = std::clamp(s.touch_scale, 50, 180);
-    s.touch_opacity = std::clamp(s.touch_opacity, 15, 100);
+    s.touch_opacity = std::clamp(s.touch_opacity, 20, 100);
     s.hud_scale = std::clamp(s.hud_scale, 50, 180);
     s.hud_opacity = std::clamp(s.hud_opacity, 15, 100);
     s.pip = std::clamp(s.pip, 0, 2);
@@ -131,12 +140,15 @@ void settings_save() {
       << "\ntouch_custom=" << s.touch_custom;
     for (int i = 0; i < 13; i++)
         f << "\ntouch_pos_" << i << "=" << s.touch_pos[i][0] << ',' << s.touch_pos[i][1];
+    for (int i = 0; i < 13; i++)
+        f << "\ntouch_size_" << i << "=" << s.touch_size[i];
     f << "\nhud_scale=" << s.hud_scale << "\nhud_opacity=" << s.hud_opacity
       << "\nhud_map=" << s.hud_map
       << "\nhud_custom=" << s.hud_custom;
     for (int i = 0; i < 5; i++)
         f << "\nhud_pos_" << i << "=" << s.hud_pos[i][0] << ',' << s.hud_pos[i][1];
-    f << "\nlanguage=" << s.language << "\nlanguage_pack=" << s.language_pack << "\n";
+    f << "\nlanguage=" << s.language << "\nlanguage_pack=" << s.language_pack
+      << "\nwidescreen=" << s.widescreen << "\npost_fx=" << s.post_fx << "\nsmooth_alpha=" << s.smooth_alpha << "\n";
 }
 
 // ---- saves

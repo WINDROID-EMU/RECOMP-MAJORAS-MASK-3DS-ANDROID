@@ -314,8 +314,18 @@
               <div class="driver-bar">
                 <select id="select-texpack" class="pc-select"></select>
                 <div class="driver-actions">
-                  <button id="btn-load-texpack" type="button" class="pc-btn pc-btn-accent">Carregar .ZIP</button>
+                  <button id="btn-download-texpack" type="button" class="pc-btn pc-btn-accent">Baixar HD (1080p)</button>
+                  <button id="btn-load-texpack" type="button" class="pc-btn">Carregar .ZIP</button>
                   <button id="btn-reset-texpack" type="button" class="pc-btn">Desligar</button>
+                </div>
+                <div id="texpack-dl-wrap" style="display:none; flex-direction:column; gap:6px; width:100%; margin-top:4px;">
+                  <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+                    <span id="texpack-dl-status" class="driver-tag" style="font-variant-numeric:tabular-nums;">Preparando download...</span>
+                    <button id="btn-cancel-texpack-dl" type="button" class="pc-btn pc-btn-danger" style="padding:4px 10px; font-size:10px;">Cancelar</button>
+                  </div>
+                  <div style="width:100%; height:6px; background:#1f2735; border-radius:2px; overflow:hidden; border:1px solid var(--border-hairline);">
+                    <div id="texpack-dl-bar" style="width:0%; height:100%; background:var(--accent); transition:width 0.2s ease;"></div>
+                  </div>
                 </div>
               </div>
             </div>
@@ -388,6 +398,46 @@
             <div class="option-control">
               <label class="switch">
                 <input id="toggle-fill-screen" type="checkbox" />
+                <span class="switch-slider"></span>
+              </label>
+            </div>
+          </div>
+
+          <div class="option-row">
+            <div class="option-meta">
+              <span class="option-name">Widescreen 3D Real (16:9 / 20:9)</span>
+              <span class="option-desc">Corrige a proporção 3D sem esticar a UI quando Preencher Tela estiver ativo.</span>
+            </div>
+            <div class="option-control">
+              <label class="switch">
+                <input id="toggle-widescreen" type="checkbox" />
+                <span class="switch-slider"></span>
+              </label>
+            </div>
+          </div>
+
+          <div class="option-row">
+            <div class="option-meta">
+              <span class="option-name">Pós-Processamento (CAS / OLED)</span>
+              <span class="option-desc">Nitidez adaptativa e contraste vibrante sem custo extra de banda.</span>
+            </div>
+            <div class="option-control">
+              <select id="select-post-fx" class="pc-select">
+                <option value="0">Desligado</option>
+                <option value="1">Nitidez (CAS)</option>
+                <option value="2">Nitidez CAS + Cores OLED</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="option-row">
+            <div class="option-meta">
+              <span class="option-name">Suavizar Bordas Alpha (MSAA)</span>
+              <span class="option-desc">Alpha-to-Coverage em folhagens e recortes 3D (reinício).</span>
+            </div>
+            <div class="option-control">
+              <label class="switch">
+                <input id="toggle-smooth-alpha" type="checkbox" />
                 <span class="switch-slider"></span>
               </label>
             </div>
@@ -589,7 +639,9 @@
       { value: "1", label: "1× (240p Nativo)" },
       { value: "2", label: "2× (480p)" },
       { value: "3", label: "3× (720p)" },
-      { value: "4", label: "4× (960p)" }
+      { value: "4", label: "4× (960p)" },
+      { value: "5", label: "5× (1200p)" },
+      { value: "6", label: "6× (1440p)" }
     ];
 
     const AVAILABLE_TEXTURE_FILTERS = [
@@ -632,7 +684,7 @@
     const DEFAULT_STATE = {
       video: {
         scale: "2", tex_filter: "0", tex_pack: "", msaa: "1", aniso: "1", gpu_perf: "0",
-        fov: 100, fill_screen: true, unlock_fps: false,
+        fov: 100, fill_screen: true, widescreen: true, post_fx: "1", smooth_alpha: true, unlock_fps: false,
         driver: "system", customDriverName: ""
       },
       controls: {
@@ -698,6 +750,9 @@
       document.getElementById("slider-fov").value = appState.video.fov;
       document.getElementById("val-fov").textContent = `${appState.video.fov}%`;
       document.getElementById("toggle-fill-screen").checked = !!appState.video.fill_screen;
+      document.getElementById("toggle-widescreen").checked = !!appState.video.widescreen;
+      document.getElementById("select-post-fx").value = String(appState.video.post_fx ?? "1");
+      document.getElementById("toggle-smooth-alpha").checked = !!appState.video.smooth_alpha;
       document.getElementById("toggle-unlock-fps").checked = !!appState.video.unlock_fps;
 
       const selDriver = document.getElementById("select-driver");
@@ -726,6 +781,18 @@
       document.getElementById("select-resolution").addEventListener("change", e => appState.video.scale = e.target.value);
       document.getElementById("select-texture-filter").addEventListener("change", e => appState.video.tex_filter = e.target.value);
       document.getElementById("select-texpack").addEventListener("change", e => appState.video.tex_pack = e.target.value);
+      document.getElementById("btn-download-texpack").addEventListener("click", () => {
+        if (window.AndroidBridge?.downloadTexPack) {
+          window.AndroidBridge.downloadTexPack();
+        } else {
+          showToast("Download disponível no app Android");
+        }
+      });
+      document.getElementById("btn-cancel-texpack-dl").addEventListener("click", () => {
+        if (window.AndroidBridge?.cancelTexPackDownload) {
+          window.AndroidBridge.cancelTexPackDownload();
+        }
+      });
       document.getElementById("btn-load-texpack").addEventListener("click", () => {
         if (window.AndroidBridge?.pickTexPack) window.AndroidBridge.pickTexPack();
         else showToast("Seletor de pacote disponível no app");
@@ -743,6 +810,9 @@
         document.getElementById("val-fov").textContent = `${e.target.value}%`;
       });
       document.getElementById("toggle-fill-screen").addEventListener("change", e => appState.video.fill_screen = e.target.checked);
+      document.getElementById("toggle-widescreen").addEventListener("change", e => appState.video.widescreen = e.target.checked);
+      document.getElementById("select-post-fx").addEventListener("change", e => appState.video.post_fx = e.target.value);
+      document.getElementById("toggle-smooth-alpha").addEventListener("change", e => appState.video.smooth_alpha = e.target.checked);
       document.getElementById("toggle-unlock-fps").addEventListener("change", e => appState.video.unlock_fps = e.target.checked);
       document.getElementById("select-driver").addEventListener("change", e => {
         appState.video.driver = e.target.value;
@@ -894,8 +964,24 @@
         if (d.controls) Object.assign(appState.controls, d.controls);
         if (d.hud) Object.assign(appState.hud, d.hud);
         if (d.language) Object.assign(appState.language, d.language);
+        if (d.texPackDownload && (d.texPackDownload.active || d.texPackDownload.status)) {
+          window._initialTexPackDl = d.texPackDownload;
+        }
       } catch (e) { console.warn(e); }
     }
+
+    window.onTexPackDownloadProgress = function (percent, status, active) {
+      const wrap = document.getElementById("texpack-dl-wrap");
+      const bar = document.getElementById("texpack-dl-bar");
+      const lbl = document.getElementById("texpack-dl-status");
+      const btn = document.getElementById("btn-download-texpack");
+      const cancelBtn = document.getElementById("btn-cancel-texpack-dl");
+      if (wrap) wrap.style.display = (active || status) ? "flex" : "none";
+      if (bar) bar.style.width = `${Math.max(0, Math.min(100, Number(percent) || 0))}%`;
+      if (lbl) lbl.textContent = status || "";
+      if (btn) btn.disabled = !!active;
+      if (cancelBtn) cancelBtn.style.display = active ? "inline-flex" : "none";
+    };
 
     window.onTexPackUpdated = function (packName) {
       if (packName && !INSTALLED_TEXPACKS.some(p => p.value === packName)) {
@@ -925,6 +1011,13 @@
       renderHudSchema();
       renderLanguageOptions();
       initLanguageEvents();
+      if (window._initialTexPackDl) {
+        window.onTexPackDownloadProgress(
+          window._initialTexPackDl.progress,
+          window._initialTexPackDl.status,
+          window._initialTexPackDl.active
+        );
+      }
 
       document.getElementById("btn-close").addEventListener("click", () => {
         if (window.AndroidBridge?.close) window.AndroidBridge.close();

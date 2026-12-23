@@ -280,7 +280,7 @@ std::vector<Row> rows(Page p) {
         if (!cur) r.push_back({"The software renderer ignores these settings", "", "", nullptr, nullptr, true});
         r.push_back({"Internal resolution", s.scale ? std::to_string(s.scale) + "×" : "Auto (" + std::to_string(cur) + "×)",
                      "Auto renders at the window's size.", [&s](int d) {
-                         cycle(s.scale, {0, 1, 2, 3, 4}, d);
+                         cycle(s.scale, {0, 1, 2, 3, 4, 5, 6}, d);
                          frontend_set_scale_mode(s.scale);
                      }});
         r.push_back({"Anti-aliasing", s.msaa > 1 ? std::to_string(s.msaa) + "× MSAA" : "Off",
