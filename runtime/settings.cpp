@@ -50,6 +50,7 @@ void settings_load() {
     num("speed", s.speed);
     num("unlock_fps", s.unlock_fps);
     num("volume", s.volume);
+    num("cheats", s.cheats);
     num("show_fps", s.show_fps);
     num("aim_speed", s.aim_speed);
     num("clock_offset", s.clock_offset);
@@ -129,7 +130,7 @@ void settings_save() {
       << "\nlayout=" << s.layout
       << "\nfullscreen=" << s.fullscreen << "\nsplit=" << s.split << "\nfullscreen2=" << s.fullscreen2
       << "\nwindow=" << s.geom[0] << ',' << s.geom[1] << ',' << s.geom[2] << ',' << s.geom[3]
-      << "\nwindow2=" << s.geom2[0] << ',' << s.geom2[1] << ',' << s.geom2[2] << ',' << s.geom2[3] << "\nspeed=" << s.speed << "\nunlock_fps=" << s.unlock_fps << "\nvolume=" << s.volume
+      << "\nwindow2=" << s.geom2[0] << ',' << s.geom2[1] << ',' << s.geom2[2] << ',' << s.geom2[3] << "\nspeed=" << s.speed << "\nunlock_fps=" << s.unlock_fps << "\nvolume=" << s.volume << "\ncheats=" << s.cheats
       << "\nshow_fps=" << s.show_fps << "\nclock_offset=" << s.clock_offset << "\nauto_backup=" << s.auto_backup
       << "\nforgive_unsaved=" << s.forgive_unsaved
       << "\npip=" << s.pip << "\nfill_screen=" << s.fill_screen << "\npip_corner=" << s.pip_corner << "\npip_x=" << s.pip_x << "\npip_y=" << s.pip_y

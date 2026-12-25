@@ -232,6 +232,8 @@ public class SettingsActivity extends Activity {
                 language.put("language_pack", kv.getOrDefault("language_pack", ""));
                 root.put("language", language);
 
+                root.put("cheats", parseInt(kv.get("cheats"), 0));
+
                 JSONArray drivers = new JSONArray();
                 File[] files = driversDir().listFiles();
                 if (files != null) {
@@ -368,6 +370,10 @@ public class SettingsActivity extends Activity {
                     if (l.has("language_pack") && !l.optString("language_pack", "").isEmpty()) {
                         kv.put("language_pack", l.optString("language_pack", ""));
                     }
+                }
+
+                if (root.has("cheats")) {
+                    kv.put("cheats", String.valueOf(root.optInt("cheats", 0)));
                 }
 
                 writeIni(kv);

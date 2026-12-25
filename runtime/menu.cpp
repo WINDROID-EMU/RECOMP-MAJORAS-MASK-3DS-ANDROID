@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "audio_iface.h"
+#include "cheats.h"
 #include "cloud.h"
 #include "freecam.h"
 #include "gpu_iface.h"
@@ -73,7 +74,7 @@ struct Row {
     std::function<void()> activate;   // action rows
     bool header = false;              // section title, not selectable
 };
-enum Page { MAIN, SAVES, BACKUP, CLOCK, GRAPHICS, SPEED, LANGUAGE, CONFIRM };
+enum Page { MAIN, SAVES, BACKUP, CLOCK, GRAPHICS, SPEED, LANGUAGE, CHEATS, CONFIRM };
 struct Level {
     Page page;
     int sel = 0;
@@ -400,6 +401,15 @@ std::vector<Row> rows(Page p) {
                          nullptr, [] { settings_save(); frontend_restart(); }});
         break;
     }
+    case CHEATS:
+        if (g_game.program_id != 0x0004000000125600ull) {
+            r.push_back({"Sem cheats para este jogo", "", "", nullptr, nullptr, true});
+            break;
+        }
+        for (int i = 0; i < cheats::COUNT; i++)
+            r.push_back({cheats::kInfo[i].name, onoff(s.cheats >> i & 1), cheats::kInfo[i].note,
+                         [&s, i](int) { s.cheats ^= 1u << i; }});
+        break;
     case CONFIRM:
         r.push_back({confirm_text, "", "", nullptr, nullptr, true});
         r.push_back({"Cancel", "", "", nullptr, [] { pop(); }});
@@ -422,6 +432,7 @@ const char *title(Page p) {
     case GRAPHICS: return "Graphics";
     case SPEED: return "Speed & audio";
     case LANGUAGE: return "Idioma";
+    case CHEATS: return "Cheats";
     case CONFIRM: return "Are you sure?";
     }
     return "";
@@ -433,13 +444,14 @@ struct SidebarTab {
     Page page;
     const char *label;
 };
-static const SidebarTab kSidebarTabs[6] = {
+static const SidebarTab kSidebarTabs[7] = {
     {MAIN, "HUD"},
     {LANGUAGE, "IDIOMA"},
     {GRAPHICS, "VIDEO"},
     {SPEED, "SPEED"},
     {SAVES, "SAVES"},
     {CLOCK, "CLOCK"},
+    {CHEATS, "CHEATS"},
 };
 
 struct Layout {
@@ -800,7 +812,7 @@ void click(float x, float y, bool right_button) {
     if (x >= l.sb_x && x < l.sb_x + l.sb_w && y >= l.sb_y && y < l.foot_y) {
         const float tabs_top = l.sb_y + 42 * l.k;
         const int idx = (int)((y - tabs_top) / l.tab_h);
-        if (idx >= 0 && idx < 6 && y >= tabs_top) {
+        if (idx >= 0 && idx < 7 && y >= tabs_top) {
             const Page target = kSidebarTabs[idx].page;
             if (stack.back().page != target) {
                 stack.assign(1, {target, 0});
@@ -1079,7 +1091,7 @@ void draw() {
         const Page p = stack.back().page;
         const Page active_tab = (p == BACKUP) ? SAVES : p;
         const float tabs_top = l.sb_y + 42 * l.k;
-        for (int i = 0; i < 6; i++) {
+        for (int i = 0; i < 7; i++) {
             const float ty = tabs_top + i * l.tab_h;
             const bool cur = (active_tab == kSidebarTabs[i].page);
             if (cur) {

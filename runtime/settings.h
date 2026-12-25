@@ -32,6 +32,7 @@ struct Settings {
     int speed = 100;        // game speed in percent of the 3DS's (VBlank and audio clocks)
     bool unlock_fps = false; // MM3D: experimental 60 FPS unlock (off by default; can race queue f_001dd0d4)
     int volume = 100;       // percent
+    u32 cheats = 0;         // MM3D cheats, one bit each (cheats.h)
     bool show_fps = false;  // frame rate counter in the corner
     int aim_speed = 100;    // percent: aiming with the right stick and the mouse (games with an "aim" profile)
     s64 clock_offset = 0;   // seconds added to the Mac's clock for the 3DS clock
