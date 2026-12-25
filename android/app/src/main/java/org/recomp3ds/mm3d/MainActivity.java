@@ -15,7 +15,7 @@ public class MainActivity extends SDLActivity {
     private static final String TAG = "turnip_loader";
     public static volatile boolean isInGame = false;
     public static volatile boolean requestTouchEditor = false;
-    private volatile boolean pendingSettingsReload = false;
+    public static volatile boolean pendingSettingsReload = false;
 
     private static native void nativeReloadSettings();
     private static native void nativeOpenTouchEditor();

@@ -377,6 +377,7 @@ public class SettingsActivity extends Activity {
                 }
 
                 writeIni(kv);
+                MainActivity.pendingSettingsReload = true;
             } catch (Exception e) {
                 runOnUiThread(() -> Toast.makeText(SettingsActivity.this, "Erro ao salvar", Toast.LENGTH_SHORT).show());
             }
@@ -714,6 +715,7 @@ public class SettingsActivity extends Activity {
                     Map<String, String> kv = readIni();
                     kv.put("tex_pack", packName);
                     writeIni(kv);
+                MainActivity.pendingSettingsReload = true;
                     final String safe = packName.replace("'", "");
                     runOnUiThread(() -> {
                         webView.evaluateJavascript("window.onTexPackUpdated('" + safe + "');", null);

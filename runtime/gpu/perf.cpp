@@ -25,8 +25,21 @@ void perf_apply(DrawState &ds) {
     if (l >= 1) {
         // Fog and fragment lighting are the two biggest pieces of generated shader code: each adds LUT
         // bindings, uniform blocks and per-fragment loops, and lighting adds interpolated quat/view attributes.
+        const bool was_lit = ds.lighting;
         ds.fog = false;
         ds.lighting = false;
+        // When lighting is disabled, fsgen leaves fpc (src 1) at 0, which turns texture * fpc draws black.
+        // Flipping mod bit 0 (x <-> 255 - x) on src 1 makes fpc evaluate to 255 (full-bright) instead of 0.
+        if (was_lit && l == 1) {
+            for (u32 i = 0; i < 6; i++) {
+                TevStageState &t = ds.tev[i];
+                for (int k = 0; k < 3; k++) {
+                    if (t.csrc[k] == 1) t.cmod[k] ^= 1u;
+                    if (t.asrc[k] == 1) t.amod[k] ^= 1u;
+                }
+            }
+            tev_prepare(ds);
+        }
         // An alpha test forces a discard in the shader and disables early-Z. Depth/stencil still hide what is
         // behind opaque geometry; only cutouts (grass, fences, etc.) change appearance.
         ds.alpha_test = false;

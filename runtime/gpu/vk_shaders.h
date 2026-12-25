@@ -132,6 +132,7 @@ struct VsFlow {
 };
 float vs_rdf(int a) {
     const uint u = uint(a);
+    if ((u & 3u) == 0u) return uintBitsToFloat(vd[u >> 2]);
     return uintBitsToFloat(vd_rd8(u) | (vd_rd8(u + 1u) << 8) | (vd_rd8(u + 2u) << 16) | (vd_rd8(u + 3u) << 24));
 }
 vec4 vs_input_(uint r, uint vid) {
@@ -323,25 +324,44 @@ uvec4 g_decode_bytes(uint f, uint p0, uint p1, uint p2, uint p3) {
 static const char *const kVkRotGLSL = R"(
 layout(set = 0, binding = 4, rgba8) uniform readonly image2D src;
 layout(std430, set = 0, binding = 0) writeonly buffer B0 { uint dst[]; };
+shared uint cas_tile[18 * 18];
 void main() {
     const uvec2 gid = gl_GlobalInvocationID.xy;
-    if (gid.x >= p.y || gid.y >= p.x) return;
-    const uint row = ((p.z & 1u) != 0u ? p.y - 1u - gid.x : gid.x) + p.w;
-    const uint col = p.x - 1u - gid.y;
-    const ivec2 pt = ivec2(col, row);
-    vec4 px = clamp(imageLoad(src, pt), 0.0, 1.0);
-    if ((p.z & 4u) != 0u) {
-        // Single-pass FidelityFX CAS-inspired contrast-adaptive sharpening
+    const bool use_cas = (p.z & 4u) != 0u;
+    if (use_cas) {
+        // Load 18x18 source tile (16x16 + 1px halo) into shared memory before any out-of-bounds return
+        // so all 256 invocations participate and barrier() is reached uniformly.
         const ivec2 sz = imageSize(src) - ivec2(1);
-        const vec3 cN = clamp(imageLoad(src, clamp(pt + ivec2(0, -1), ivec2(0), sz)).rgb, 0.0, 1.0);
-        const vec3 cS = clamp(imageLoad(src, clamp(pt + ivec2(0,  1), ivec2(0), sz)).rgb, 0.0, 1.0);
-        const vec3 cW = clamp(imageLoad(src, clamp(pt + ivec2(-1, 0), ivec2(0), sz)).rgb, 0.0, 1.0);
-        const vec3 cE = clamp(imageLoad(src, clamp(pt + ivec2( 1, 0), ivec2(0), sz)).rgb, 0.0, 1.0);
-        const vec3 mn = min(px.rgb, min(min(cN, cS), min(cW, cE)));
-        const vec3 mx = max(px.rgb, max(max(cN, cS), max(cW, cE)));
-        const vec3 amp = clamp(min(mn, 1.0 - mx) / max(mx, vec3(1e-4)), 0.0, 1.0);
-        const vec3 w = sqrt(amp) * (-0.14);
-        px.rgb = clamp((px.rgb + (cN + cS + cW + cE) * w) / (1.0 + 4.0 * w), 0.0, 1.0);
+        const int col_base = int(p.x) - int(gl_WorkGroupID.y * 16u);
+        const int r_dir = (p.z & 1u) != 0u ? -1 : 1;
+        const int row_base = ((p.z & 1u) != 0u ? int(p.y) - 1 - int(gl_WorkGroupID.x * 16u) : int(gl_WorkGroupID.x * 16u)) + int(p.w);
+        for (uint i = gl_LocalInvocationIndex; i < 18u * 18u; i += 256u) {
+            const uint tx = i % 18u;
+            const uint ty = i / 18u;
+            const ivec2 sp = clamp(ivec2(col_base - int(ty), row_base + r_dir * (int(tx) - 1)), ivec2(0), sz);
+            cas_tile[i] = packUnorm4x8(clamp(imageLoad(src, sp), 0.0, 1.0));
+        }
+        barrier();
+    }
+    if (gid.x >= p.y || gid.y >= p.x) return;
+    vec4 px;
+    if (use_cas) {
+        // Single-pass FidelityFX CAS-inspired contrast-adaptive sharpening (mediump FP16 math)
+        const uint cidx = (gl_LocalInvocationID.y + 1u) * 18u + (gl_LocalInvocationID.x + 1u);
+        const mediump vec4 c0 = unpackUnorm4x8(cas_tile[cidx]);
+        const mediump vec3 cN = unpackUnorm4x8(cas_tile[cidx - 1u]).rgb;
+        const mediump vec3 cS = unpackUnorm4x8(cas_tile[cidx + 1u]).rgb;
+        const mediump vec3 cW = unpackUnorm4x8(cas_tile[cidx - 18u]).rgb;
+        const mediump vec3 cE = unpackUnorm4x8(cas_tile[cidx + 18u]).rgb;
+        const mediump vec3 mn = min(c0.rgb, min(min(cN, cS), min(cW, cE)));
+        const mediump vec3 mx = max(c0.rgb, max(max(cN, cS), max(cW, cE)));
+        const mediump vec3 amp = clamp(min(mn, 1.0 - mx) / max(mx, vec3(1e-4)), 0.0, 1.0);
+        const mediump vec3 w = sqrt(amp) * (-0.14);
+        px = vec4(clamp((c0.rgb + (cN + cS + cW + cE) * w) / (1.0 + 4.0 * w), 0.0, 1.0), c0.a);
+    } else {
+        const uint row = ((p.z & 1u) != 0u ? p.y - 1u - gid.x : gid.x) + p.w;
+        const uint col = p.x - 1u - gid.y;
+        px = clamp(imageLoad(src, ivec2(col, row)), 0.0, 1.0);
     }
     if ((p.z & 8u) != 0u) {
         // Subtle OLED contrast + midtone vibrance
@@ -390,10 +410,10 @@ void main() {
 }
 )";
 
-// guest depth / stencil memory as scaled rows of depth and stencil values: p = w, h (1x), scale, depth format
+// guest depth / stencil memory as scaled rows of depth and stencil values: p = w, h (1x), scale, depth format; q.x = 1 if X8_D24_UNORM_PACK32
 static const char *const kVkDecDepthGLSL = R"(
 layout(std430, set = 0, binding = 0) readonly buffer B0 { uint src[]; };
-layout(std430, set = 0, binding = 1) writeonly buffer B1 { float dz[]; };
+layout(std430, set = 0, binding = 1) writeonly buffer B1 { uint dz[]; };
 layout(std430, set = 0, binding = 2) buffer B2 { uint dsn[]; };
 void main() {
     const uvec2 gid = gl_GlobalInvocationID.xy;
@@ -402,26 +422,33 @@ void main() {
     const uint o = g_tiled(gid.x / p.z, gid.y / p.z, p.x, g_dbpp(p.w));
     const uint z = p.w == 0u ? (G_RD8(src, o) | (G_RD8(src, o + 1u) << 8))
                              : (G_RD8(src, o) | (G_RD8(src, o + 1u) << 8) | (G_RD8(src, o + 2u) << 16));
-    dz[gid.y * W + gid.x] = float(z) * (p.w == 0u ? 1.0 / 65536.0 : 1.0 / 16777216.0);
+    dz[gid.y * W + gid.x] = q.x != 0u
+        ? (p.w == 0u ? (z << 8) & 0xffffffu : (z & 0xffffffu))
+        : floatBitsToUint(float(z) * (p.w == 0u ? 1.0 / 65536.0 : 1.0 / 16777216.0));
     G_WR8(dsn, gid.y * W + gid.x, p.w == 3u ? G_RD8(src, o + 3u) : 0u);
 }
 )";
 
-// scaled rows of depth and stencil values (the top-left sample of each pixel) as guest memory: p as k_dec_depth
+// scaled rows of depth and stencil values (the top-left sample of each pixel) as guest memory: p, q as k_dec_depth
 static const char *const kVkEncDepthGLSL = R"(
-layout(std430, set = 0, binding = 0) readonly buffer B0 { float dz[]; };
+layout(std430, set = 0, binding = 0) readonly buffer B0 { uint dz[]; };
 layout(std430, set = 0, binding = 1) readonly buffer B1 { uint dsn[]; };
 layout(std430, set = 0, binding = 2) buffer B2 { uint dst[]; };
 void main() {
     const uvec2 gid = gl_GlobalInvocationID.xy;
     if (gid.x >= p.x || gid.y >= p.y) return;
     const uint i = gid.y * p.z * (p.x * p.z) + gid.x * p.z;
-    const uint z = uint(dz[i] * (p.w == 0u ? 65536.0 : 16777216.0));
+    const uint z = q.x != 0u
+        ? (p.w == 0u ? ((dz[i] & 0xffffffu) >> 8) : (dz[i] & 0xffffffu))
+        : uint(uintBitsToFloat(dz[i]) * (p.w == 0u ? 65536.0 : 16777216.0));
     const uint o = g_tiled(gid.x, gid.y, p.x, g_dbpp(p.w));
-    G_WR8(dst, o, z & 255u);
-    G_WR8(dst, o + 1u, (z >> 8) & 255u);
-    if (p.w != 0u) G_WR8(dst, o + 2u, (z >> 16) & 255u);
-    if (p.w == 3u) G_WR8(dst, o + 3u, G_RD8(dsn, i));
+    if (p.w == 3u) {
+        dst[o >> 2] = (z & 0xffffffu) | (G_RD8(dsn, i) << 24);
+    } else {
+        G_WR8(dst, o, z & 255u);
+        G_WR8(dst, o + 1u, (z >> 8) & 255u);
+        if (p.w != 0u) G_WR8(dst, o + 2u, (z >> 16) & 255u);
+    }
 }
 )";
 

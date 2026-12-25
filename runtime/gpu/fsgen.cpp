@@ -13,6 +13,7 @@ namespace gpu {
 const char *const kCommonMSL = R"(
 #include <metal_stdlib>
 using namespace metal;
+#define mediump
 struct VOut {
     float4 pos [[position]];
     float4 color;
@@ -251,14 +252,17 @@ const char *logic_expr(u32 op) {
 }
 
 void gen_lighting(Gen &g, const LightingState &l) {
-    g.f("    float4 shadow = float4(1.0);\n");
+    // Use mediump (FP16 on Adreno 6xx / Turnip IR3) for normalized vectors, LUT lookups,
+    // attenuation, and lighting accumulators to double ALU throughput and halve register pressure.
+    // Keep view-space position/length highp to avoid FP16 overflow on distant geometry.
+    g.f("    mediump float4 shadow = float4(1.0);\n");
     if (l.shadow_enable) {
         g.f("    shadow = float4(tx%u) / 255.0;\n", l.shadow_sel & 3);
         if (l.shadow_invert) g.f("    shadow = 1.0 - shadow;\n");
     }
-    g.f("    float3 sn = float3(0, 0, 1), st = float3(1, 0, 0);\n");
+    g.f("    mediump float3 sn = float3(0, 0, 1), st = float3(1, 0, 0);\n");
     if (l.bump_mode == 1 || l.bump_mode == 2) {
-        g.f("    { float3 p = float3(tx%u.rgb) / 127.5 - 1.0;\n", l.bump_sel & 3);
+        g.f("    { mediump float3 p = float3(tx%u.rgb) / 127.5 - 1.0;\n", l.bump_sel & 3);
         if (l.bump_mode == 1) {
             if (l.bump_renorm) g.f("      p.z = sqrt(max(1.0 - (p.x * p.x + p.y * p.y), 0.0));\n");
             g.f("      sn = p; }\n");
@@ -266,15 +270,15 @@ void gen_lighting(Gen &g, const LightingState &l) {
             g.f("      st = p; }\n");
         }
     }
-    g.f("    const float4 q = in.quat;\n"
-        "    const float ql = sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);\n"
-        "    const float qi = ql > 0.0 ? 1.0 / ql : 0.0;\n"
-        "    const float3 qv = q.xyz * qi; const float qw = q.w * qi;\n"
-        "    const float3 normal = sn + cross(qv, cross(qv, sn) + sn * qw) * 2.0;\n"
-        "    const float3 tangent = st + cross(qv, cross(qv, st) + st * qw) * 2.0;\n"
+    g.f("    const mediump float4 q = in.quat;\n"
+        "    const mediump float ql = sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);\n"
+        "    const mediump float qi = ql > 0.0 ? 1.0 / ql : 0.0;\n"
+        "    const mediump float3 qv = q.xyz * qi; const mediump float qw = q.w * qi;\n"
+        "    const mediump float3 normal = sn + cross(qv, cross(qv, sn) + sn * qw) * 2.0;\n"
+        "    const mediump float3 tangent = st + cross(qv, cross(qv, st) + st * qw) * 2.0;\n"
         "    const float3 view = in.view.xyz;\n"
-        "    const float vl = length(view); const float3 nv = vl > 0.0 ? view * (1.0 / vl) : view;\n"
-        "    float4 dsum = float4(0, 0, 0, 1), ssum = float4(0, 0, 0, 1);\n");
+        "    const float vl = length(view); const mediump float3 nv = vl > 0.0 ? view * (1.0 / vl) : view;\n"
+        "    mediump float4 dsum = float4(0, 0, 0, 1), ssum = float4(0, 0, 0, 1);\n");
     const char *sc[7] = {"u.lscale0.x", "u.lscale0.y", "u.lscale0.z", "u.lscale0.w",
                          "u.lscale1.x", "u.lscale1.y", "u.lscale1.z"};
     const LutSel *sels[7] = {&l.d0, &l.d1, &l.sp, &l.fr, &l.rb, &l.rg, &l.rr};
@@ -285,15 +289,15 @@ void gen_lighting(Gen &g, const LightingState &l) {
             li, lt.num, li);
         g.f("      float3 lv = L.pos.xyz%s;\n", lt.directional ? "" : " + view");
         g.f("      const float len = length(lv); if (len > 0.0) lv = lv * (1.0 / len);\n"
-            "      const float3 hv = nv + lv;\n"
-            "      float dist = 1.0;\n");
+            "      const mediump float3 hv = nv + lv;\n"
+            "      mediump float dist = 1.0;\n");
         if (lt.dist_atten)
-            g.f("      { const float loc = clamp(L.att.x * len + L.att.y, 0.0, 1.0); const float fl = floor(loc * 256.0);\n"
-                "        const uint idx = uint(clamp(fl, 0.0, 255.0)); const float2 e = lut[%u * 256 + idx];\n"
+            g.f("      { const mediump float loc = clamp(L.att.x * len + L.att.y, 0.0, 1.0); const mediump float fl = floor(loc * 256.0);\n"
+                "        const uint idx = uint(clamp(fl, 0.0, 255.0)); const mediump float2 e = lut[%u * 256 + idx];\n"
                 "        dist = e.x + e.y * (loc * 256.0 - float(idx)); }\n",
                 16 + lt.num);
-        g.f("      const float hl = length(hv); const float3 nh = hl > 0.0 ? hv * (1.0 / hl) : hv;\n"
-            "      float lin[6];\n"
+        g.f("      const mediump float hl = length(hv); const mediump float3 nh = hl > 0.0 ? hv * (1.0 / hl) : hv;\n"
+            "      mediump float lin[6];\n"
             "      lin[0] = dot(normal, nh); lin[1] = dot(nv, nh); lin[2] = dot(normal, nv);\n"
             "      lin[3] = dot(lv, normal); lin[4] = dot(lv, L.spot.xyz);\n");
         if (l.config == 8)
@@ -308,28 +312,28 @@ void gen_lighting(Gen &g, const LightingState &l) {
                      s.abs ? "true" : "false", lt.two_sided ? "true" : "false");
             return std::string(b);
         };
-        g.f("      const float spot = %s;\n", lt.spot_atten && l.sp.enabled ? lv(2, 8 + lt.num).c_str() : "1.0");
-        g.f("      const float d0 = %s;\n", l.d0.enabled ? lv(0, 0).c_str() : "1.0");
-        g.f("      float3 refl; refl.x = %s;\n", l.rr.enabled ? lv(6, 6).c_str() : "1.0");
+        g.f("      const mediump float spot = %s;\n", lt.spot_atten && l.sp.enabled ? lv(2, 8 + lt.num).c_str() : "1.0");
+        g.f("      const mediump float d0 = %s;\n", l.d0.enabled ? lv(0, 0).c_str() : "1.0");
+        g.f("      mediump float3 refl; refl.x = %s;\n", l.rr.enabled ? lv(6, 6).c_str() : "1.0");
         g.f("      refl.y = %s;\n", l.rg.enabled ? lv(5, 5).c_str() : "refl.x");
         g.f("      refl.z = %s;\n", l.rb.enabled ? lv(4, 4).c_str() : "refl.x");
-        g.f("      const float d1 = %s;\n", l.d1.enabled ? lv(1, 1).c_str() : "1.0");
+        g.f("      const mediump float d1 = %s;\n", l.d1.enabled ? lv(1, 1).c_str() : "1.0");
         if (li == l.num_lights - 1 && l.fr.enabled) {
-            g.f("      { const float fr = %s;\n", lv(3, 3).c_str());
+            g.f("      { const mediump float fr = %s;\n", lv(3, 3).c_str());
             if (l.primary_alpha) g.f("        dsum.a = fr;\n");
             if (l.secondary_alpha) g.f("        ssum.a = fr;\n");
             g.f("      }\n");
         }
-        g.f("      float dp = lin[3]; dp = %s; if (isnan(dp)) dp = 0.0;\n",
+        g.f("      mediump float dp = lin[3]; dp = %s; if (isnan(dp)) dp = 0.0;\n",
             lt.two_sided ? "abs(dp)" : "(dp > 0.0 ? dp : 0.0)");
-        g.f("      const float clamp_h = %s;\n", l.clamp_highlights ? "(dp == 0.0 ? 0.0 : 1.0)" : "1.0");
+        g.f("      const mediump float clamp_h = %s;\n", l.clamp_highlights ? "(dp == 0.0 ? 0.0 : 1.0)" : "1.0");
         if (lt.geo0 || lt.geo1)
-            g.f("      const float h2 = dot(hv, hv); const float geo = h2 == 0.0 ? 0.0 : min(dp / h2, 1.0);\n");
-        g.f("      const float g0 = %s, g1 = %s;\n", lt.geo0 ? "geo" : "1.0", lt.geo1 ? "geo" : "1.0");
+            g.f("      const mediump float h2 = dot(hv, hv); const mediump float geo = h2 == 0.0 ? 0.0 : min(dp / h2, 1.0);\n");
+        g.f("      const mediump float g0 = %s, g1 = %s;\n", lt.geo0 ? "geo" : "1.0", lt.geo1 ? "geo" : "1.0");
         const bool shp = l.shadow_primary && lt.shadow, shs = l.shadow_secondary && lt.shadow;
-        g.f("      const float att = dist * spot;\n"
-            "      const float3 s0 = d0 * L.spec0.rgb * g0;\n"
-            "      const float3 s1 = d1 * refl * L.spec1.rgb * g1;\n"
+        g.f("      const mediump float att = dist * spot;\n"
+            "      const mediump float3 s0 = d0 * L.spec0.rgb * g0;\n"
+            "      const mediump float3 s1 = d1 * refl * L.spec1.rgb * g1;\n"
             "      dsum.rgb += (L.diffuse.rgb * dp%s + L.ambient.rgb) * att;\n"
             "      ssum.rgb += (s0 + s1) * clamp_h * att%s;\n"
             "    }\n",
@@ -416,12 +420,11 @@ void glsl_resources(Gen &g, const DrawState &ds, const FsOptions &o, bool fetch)
                           : "layout(input_attachment_index = 0, set = 0, binding = 14) uniform subpassInput dst_in;\n");
 }
 
-// GLSL: main() runs the generated fs_main with the inputs in `vin` (and the destination colour in dstc)
-void glsl_main(Gen &g, bool fdep, bool fetch, const FsOptions &o) {
+// GLSL: main() runs the generated fs_main with the inputs in `vin`
+void glsl_main(Gen &g, bool fdep) {
     g.f("void main() {\n"
         "    vin.pos = gl_FragCoord; vin.color = v_color; vin.tc01 = v_tc01; vin.tc2w = v_tc2w;\n"
         "    vin.quat = v_quat; vin.view = v_view; vin.zw = v_zw;\n");
-    if (fetch) g.f(o.samples > 1 ? "    dstc = subpassLoad(dst_in, gl_SampleID);\n" : "    dstc = subpassLoad(dst_in);\n");
     g.f("    const FOut o = fs_main();\n    o_color = o.c;\n");
     if (fdep) g.f("    gl_FragDepth = o.d;\n");
     g.f("}\n");
@@ -439,46 +442,42 @@ std::string glsl_inputs(const std::string &src) {
     return out;
 }
 
-std::string gen_fs_body(const DrawState &ds, const FsOptions &opt, bool &hwb_out, bool &fetch_out);
+std::string gen_fs_body(const DrawState &ds, const FsOptions &opt);
 }  // namespace
 
 bool fs_hw_blend(const DrawState &ds, const FsOptions &o) { return hw_blend(ds) || (o.hw_logic_op && !ds.blend); }
 
 std::string gen_fs(const DrawState &ds, const FsOptions &opt) {
-    bool hwb, fetch;
-    std::string body = gen_fs_body(ds, opt, hwb, fetch);
+    std::string body = gen_fs_body(ds, opt);
     if (opt.lang == ShaderLang::MSL) return body;
     Gen g;
     g.glsl = true;
     g.s = std::move(body);
-    glsl_main(g, frag_depth(ds), fetch, opt);
+    glsl_main(g, frag_depth(ds));
     return glsl_inputs(g.s);
 }
 
 namespace {
-std::string gen_fs_body(const DrawState &ds, const FsOptions &opt, bool &hwb_out, bool &fetch_out) {
+std::string gen_fs_body(const DrawState &ds, const FsOptions &opt) {
     Gen g;
     g.glsl = opt.lang == ShaderLang::GLSL;
     const bool hwb = fs_hw_blend(ds, opt), fdep = frag_depth(ds);
     const bool fetch = !hwb && ds.need_shade;  // programmable blending: reads the destination colour
-    hwb_out = hwb;
-    fetch_out = fetch;
     if (g.glsl) {
         g.s = kCommonGLSL;
         if (!ds.alpha_test && ds.scissor_mode != 1 && !fdep) g.f("layout(early_fragment_tests) in;\n");
         glsl_resources(g, ds, opt, fetch);
-        if (fetch) g.f("vec4 dstc;\n");
         g.f("struct FOut { vec4 c; float d; };\n");
         g.f("uint rc(float f) { const float v = round(f * 255.0); return v > 0.0 ? (v >= 255.0 ? 255u : uint(v)) : 0u; }\n"
             "uvec4 tou(vec4 c) { return uvec4(round(saturate(c) * 255.0)); }\n"
             "uvec4 unpack(uint c) { return uvec4(c & 255u, (c >> 8) & 255u, (c >> 16) & 255u, c >> 24); }\n"
-            "uvec4 packl(vec4 v) { return uvec4(clamp(mix(v, vec4(0.0), isnan(v)), 0.0, 1.0) * 255.0); }\n");
+            "uvec4 packl(mediump vec4 v) { return uvec4(clamp(mix(v, vec4(0.0), isnan(v)), 0.0, 1.0) * 255.0); }\n");
         if (ds.need_shade && ds.lighting)
-            g.f("float lutv_(uint s, float r, bool absm, bool two) {\n"
-                "    if (isnan(r)) r = 0.0; uint idx; float delta;\n"
-                "    if (absm) { r = two ? abs(r) : max(r, 0.0); const float fl = floor(r * 256.0); idx = uint(clamp(fl, 0.0, 255.0)); delta = r * 256.0 - float(idx); }\n"
-                "    else { const float fl = floor(r * 128.0); const int si = int(clamp(fl, -128.0, 127.0)); delta = r * 128.0 - float(si); idx = uint(si) & 255u; }\n"
-                "    const vec2 e = lut[s * 256u + idx]; return e.x + e.y * delta; }\n"
+            g.f("mediump float lutv_(uint s, mediump float r, bool absm, bool two) {\n"
+                "    if (isnan(r)) r = 0.0; uint idx; mediump float delta;\n"
+                "    if (absm) { r = two ? abs(r) : max(r, 0.0); const mediump float fl = floor(r * 256.0); idx = uint(clamp(fl, 0.0, 255.0)); delta = r * 256.0 - float(idx); }\n"
+                "    else { const mediump float fl = floor(r * 128.0); const int si = int(clamp(fl, -128.0, 127.0)); delta = r * 128.0 - float(si); idx = uint(si) & 255u; }\n"
+                "    const mediump vec2 e = lut[s * 256u + idx]; return e.x + e.y * delta; }\n"
                 "#define lutv(L, s, r, a, t) lutv_(s, r, a, t)\n");
         g.f("FOut fs_main() {\n    FOut o;\n");
     } else {
@@ -622,10 +621,10 @@ std::string gen_fs_body(const DrawState &ds, const FsOptions &opt, bool &hwb_out
     }
     if (ds.alpha_test) g.f("    { const uint A = outc.a, B = u.misc.z; if (!(%s)) discard_fragment(); }\n", cmp_expr(ds.alpha_func));
     if (ds.fog)
-        g.f("    { const float fi = (%s) * 128.0; const float fl = clamp(floor(fi), 0.0, 127.0); const uint ii = uint(fl);\n"
-            "      const float2 fe = fogl[ii]; const float ff = clamp(fe.x + fe.y * (fi - fl), 0.0, 1.0);\n"
-            "      const float3 fc = float3(unpack(u.misc.y).rgb);\n"
-            "      outc.rgb = uint3(ff * float3(outc.rgb) + (1.0 - ff) * fc); }\n",
+        g.f("    { const mediump float fi = (%s) * 128.0; const mediump float fl = clamp(floor(fi), 0.0, 127.0); const uint ii = uint(fl);\n"
+            "      const mediump float2 fe = fogl[ii]; const mediump float ff = clamp(fe.x + fe.y * (fi - fl), 0.0, 1.0);\n"
+            "      const mediump float3 fc = float3(unpack(u.misc.y).rgb), oc = float3(outc.rgb);\n"
+            "      outc.rgb = uint3(ff * oc + (1.0 - ff) * fc); }\n",
             ds.fog_flip ? "1.0 - zd" : "zd");
     if (hwb) {
         // fixed-function blending / plain copy; channel masks are in the pipeline
@@ -633,6 +632,10 @@ std::string gen_fs_body(const DrawState &ds, const FsOptions &opt, bool &hwb_out
         return g.s;
     }
     // blending / logic op with the destination (programmable blending)
+    // Defer subpassLoad until after scissor/alpha-test discards to avoid wasted GMEM reads on Adreno 6xx.
+    if (g.glsl)
+        g.f(opt.samples > 1 ? "    const vec4 dstc = subpassLoad(dst_in, gl_SampleID);\n"
+                            : "    const vec4 dstc = subpassLoad(dst_in);\n");
     g.f("    const uint4 dst = uint4(round(dstc * 255.0));\n    uint4 res;\n");
     if (ds.blend) {
         g.f("    { const int4 S = int4(outc), D = int4(dst), Kb = int4(unpack(u.misc.x)); const int sat = min(S.a, 255 - D.a);\n");

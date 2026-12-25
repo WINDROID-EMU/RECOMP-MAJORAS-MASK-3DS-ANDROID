@@ -51,25 +51,28 @@ vec4 tf_mix(vec4 a, vec4 b, float t) {
 )";
 
 const char *const kTfSharp = R"(
-vec4 n[5][5];  // the 5x5 neighbourhood of the centre texel E = n[2][2]
+shared uint tile[20 * 20];  // 16x16 workgroup + 2-texel apron on each side (1,600 bytes)
+mediump vec4 tf_tile(ivec2 lp, int dx, int dy) {
+    return unpackUnorm4x8(tile[(lp.y + 2 + dy) * 20 + (lp.x + 2 + dx)]);
+}
 struct TfCorner {
-    vec4 px;
-    float a, shallow, steep;
+    mediump vec4 px;
+    mediump float a, shallow, steep;
 };
-TfCorner tf_corner(ivec2 s) {
-#define R(dx, dy) n[2 + (dy) * s.y][2 + (dx) * s.x]
-    const vec4 E = R(0, 0), F = R(1, 0), H = R(0, 1), I = R(1, 1);
-    const vec4 B = R(0, -1), D = R(-1, 0), C = R(1, -1), G = R(-1, 1);
-    const vec4 F4 = R(2, 0), H5 = R(0, 2), I4 = R(2, 1), I5 = R(1, 2);
+TfCorner tf_corner(ivec2 lp, ivec2 s) {
+#define R(dx, dy) tf_tile(lp, (dx) * s.x, (dy) * s.y)
+    const mediump vec4 E = R(0, 0), F = R(1, 0), H = R(0, 1), I = R(1, 1);
+    const mediump vec4 B = R(0, -1), D = R(-1, 0), C = R(1, -1), G = R(-1, 1);
+    const mediump vec4 F4 = R(2, 0), H5 = R(0, 2), I4 = R(2, 1), I5 = R(1, 2);
 #undef R
-    const float dEF = tf_dist(E, F), dEH = tf_dist(E, H), dEC = tf_dist(E, C), dEG = tf_dist(E, G);
-    const float dFG = tf_dist(F, G), dHC = tf_dist(H, C);
-    const float wa = dEC + dEG + tf_dist(I, F4) + tf_dist(I, H5) + 4.0 * tf_dist(F, H);
-    const float wd = tf_dist(H, D) + tf_dist(H, I5) + tf_dist(F, I4) + tf_dist(F, B) + 4.0 * tf_dist(E, I);
-    const float edge = clamp(2.0 * (wd - wa) / (wd + 1e-3), 0.0, 1.0);
+    const mediump float dEF = tf_dist(E, F), dEH = tf_dist(E, H), dEC = tf_dist(E, C), dEG = tf_dist(E, G);
+    const mediump float dFG = tf_dist(F, G), dHC = tf_dist(H, C);
+    const mediump float wa = dEC + dEG + tf_dist(I, F4) + tf_dist(I, H5) + 4.0 * tf_dist(F, H);
+    const mediump float wd = tf_dist(H, D) + tf_dist(H, I5) + tf_dist(F, I4) + tf_dist(F, B) + 4.0 * tf_dist(E, I);
+    const mediump float edge = clamp(2.0 * (wd - wa) / (wd + 1e-3), 0.0, 1.0);
     const bool f_side = dEF <= dEH;
-    const float dEP = f_side ? dEF : dEH;
-    const float cont = 1.0 - smoothstep(0.3, 0.6, min(dEC, dEG) / (dEP + 1e-3));
+    const mediump float dEP = f_side ? dEF : dEH;
+    const mediump float cont = 1.0 - smoothstep(0.3, 0.6, min(dEC, dEG) / (dEP + 1e-3));
     TfCorner k;
     k.px = f_side ? F : H;
     k.a = edge * cont * tf_step(dEP);
@@ -79,26 +82,30 @@ TfCorner tf_corner(ivec2 s) {
 }
 // one 2x pass (P.sw x P.sh -> P.dw x P.dh), an invocation per source texel (rectangles in source texels)
 void main() {
+    // Load the 20x20 shared tile before any early return so all 256 threads participate in barrier().
+    const ivec2 tile_origin = ivec2(rc[gl_GlobalInvocationID.z].xy + gl_WorkGroupID.xy * 16u) - 2;
+    for (uint idx = gl_LocalInvocationIndex; idx < 400u; idx += 256u) {
+        const int tx = int(idx % 20u), ty = int(idx / 20u);
+        tile[idx] = packUnorm4x8(tf_fetch(tile_origin + ivec2(tx, ty)));
+    }
+    barrier();
     TF_RECT(P.sw, P.sh);
-    const ivec2 e = ivec2(gid);
-    for (int y = 0; y < 5; y++)
-        for (int x = 0; x < 5; x++)
-            n[y][x] = (x == 0 || x == 4) && (y == 0 || y == 4) ? vec4(0.0) : tf_fetch(e + ivec2(x - 2, y - 2));
+    const ivec2 lp = ivec2(gl_LocalInvocationID.xy);
     TfCorner k[2][2];
     for (int j = 0; j < 2; j++)
-        for (int i = 0; i < 2; i++) k[j][i] = tf_corner(ivec2(i != 0 ? 1 : -1, j != 0 ? 1 : -1));
-    const vec4 E = n[2][2];
-    const float vE = tf_val(E);
+        for (int i = 0; i < 2; i++) k[j][i] = tf_corner(lp, ivec2(i != 0 ? 1 : -1, j != 0 ? 1 : -1));
+    const mediump vec4 E = tf_tile(lp, 0, 0);
+    const mediump float vE = tf_val(E);
     for (int j = 0; j < 2; j++)
         for (int i = 0; i < 2; i++) {
             const ivec2 s = ivec2(i != 0 ? 1 : -1, j != 0 ? 1 : -1);
-            const vec4 F = n[2][2 + s.x], H = n[2 + s.y][2], I = n[2 + s.y][2 + s.x];
-            const float vF = tf_val(F), vH = tf_val(H);
-            const float rx = tf_ramp(tf_val(n[2][2 - s.x]), vE, vF, tf_val(n[2][2 + 2 * s.x]));
-            const float ry = tf_ramp(tf_val(n[2 - s.y][2]), vE, vH, tf_val(n[2 + 2 * s.y][2]));
-            const float wx = 0.25 * (1.0 - tf_step(tf_dist(E, F)) * (1.0 - rx));
-            const float wy = 0.25 * (1.0 - tf_step(tf_dist(E, H)) * (1.0 - ry));
-            vec4 o = tf_mix(tf_mix(E, F, wx), tf_mix(H, I, wx * (1.0 - tf_step(tf_dist(E, I)))), wy);
+            const mediump vec4 F = tf_tile(lp, s.x, 0), H = tf_tile(lp, 0, s.y), I = tf_tile(lp, s.x, s.y);
+            const mediump float vF = tf_val(F), vH = tf_val(H);
+            const mediump float rx = tf_ramp(tf_val(tf_tile(lp, -s.x, 0)), vE, vF, tf_val(tf_tile(lp, 2 * s.x, 0)));
+            const mediump float ry = tf_ramp(tf_val(tf_tile(lp, 0, -s.y)), vE, vH, tf_val(tf_tile(lp, 0, 2 * s.y)));
+            const mediump float wx = 0.25 * (1.0 - tf_step(tf_dist(E, F)) * (1.0 - rx));
+            const mediump float wy = 0.25 * (1.0 - tf_step(tf_dist(E, H)) * (1.0 - ry));
+            mediump vec4 o = tf_mix(tf_mix(E, F, wx), tf_mix(H, I, wx * (1.0 - tf_step(tf_dist(E, I)))), wy);
             const TfCorner kc = k[j][i], kh = k[j][1 - i], kv = k[1 - j][i];
             o = tf_mix(o, kc.px, kc.a * (0.5 + 0.25 * max(kc.shallow, kc.steep)));
             o = tf_mix(o, kh.px, 0.25 * kh.a * kh.shallow);
@@ -110,21 +117,22 @@ void main() {
 )";
 
 const char *const kTfSmooth = R"(
-float tf_luma(vec4 c) { return dot(c.rgb, vec3(0.299, 0.587, 0.114)) * (0.3 + 0.7 * c.a) * 0.7 + c.a * 0.3; }
-float tf_lanczos2(float r2) {
+mediump float tf_luma(mediump vec4 c) { return dot(c.rgb, vec3(0.299, 0.587, 0.114)) * (0.3 + 0.7 * c.a) * 0.7 + c.a * 0.3; }
+mediump float tf_lanczos2(mediump float r2) {
     if (r2 >= 4.0) return 0.0;
     if (r2 < 1e-5) return 1.0;
-    const float x = sqrt(r2) * 3.14159265358979;
+    const mediump float x = sqrt(r2) * 3.14159265358979;
     return 2.0 * sin(x) * sin(x * 0.5) / (x * x);
 }
 // one pass, any integer factor
 void main() {
     TF_RECT(P.dw, P.dh);
     const vec2 p = (vec2(gid) + 0.5) / float(P.factor) - 0.5;
-    const vec2 fl = floor(p), f = p - fl;
+    const vec2 fl = floor(p);
+    const mediump vec2 f = p - fl;
     const ivec2 b = ivec2(fl);
-    vec4 c[4][4];
-    float L[4][4];
+    mediump vec4 c[4][4];
+    mediump float L[4][4];
     for (int j = 0; j < 4; j++)
         for (int i = 0; i < 4; i++) {
             c[j][i] = tf_fetch(b + ivec2(i - 1, j - 1));
@@ -133,8 +141,8 @@ void main() {
     float jxx = 0.0, jxy = 0.0, jyy = 0.0;
     for (int j = 1; j <= 2; j++)
         for (int i = 1; i <= 2; i++) {
-            const float w = (i == 1 ? 1.0 - f.x : f.x) * (j == 1 ? 1.0 - f.y : f.y);
-            const float gx = 0.5 * (L[j][i + 1] - L[j][i - 1]), gy = 0.5 * (L[j + 1][i] - L[j - 1][i]);
+            const mediump float w = (i == 1 ? 1.0 - f.x : f.x) * (j == 1 ? 1.0 - f.y : f.y);
+            const mediump float gx = 0.5 * (L[j][i + 1] - L[j][i - 1]), gy = 0.5 * (L[j + 1][i] - L[j - 1][i]);
             jxx += w * gx * gx;
             jxy += w * gx * gy;
             jyy += w * gy * gy;
@@ -148,23 +156,23 @@ void main() {
     const vec2 t = vec2(-n.y, n.x);
     const float coh = (l1 - l2) / (l1 + l2 + 1e-6);
     const float a = coh * smoothstep(0.0005, 0.01, l1);
-    const float sx = 1.0 + 0.5 * a, sy = 1.0 / (1.0 + 2.0 * a);
-    vec4 acc = vec4(0.0);
-    float wsum = 0.0, csum = 0.0;
+    const mediump float sx = 1.0 + 0.5 * a, sy = 1.0 / (1.0 + 2.0 * a);
+    mediump vec4 acc = vec4(0.0);
+    mediump float wsum = 0.0, csum = 0.0;
     for (int j = 0; j < 4; j++)
         for (int i = 0; i < 4; i++) {
-            const vec2 v = vec2(i - 1, j - 1) - f;
-            const float va = dot(v, n) * sx, vt = dot(v, t) * sy;
-            const float w = tf_lanczos2(va * va + vt * vt);
-            const float wc = w * (c[j][i].a + kEps);
+            const mediump vec2 v = vec2(i - 1, j - 1) - f;
+            const mediump float va = dot(v, n) * sx, vt = dot(v, t) * sy;
+            const mediump float w = tf_lanczos2(va * va + vt * vt);
+            const mediump float wc = w * (c[j][i].a + kEps);
             acc.rgb += c[j][i].rgb * wc;
             acc.a += c[j][i].a * w;
             wsum += w;
             csum += wc;
         }
-    vec4 o = vec4(abs(csum) > 1e-4 ? acc.rgb / csum : c[1][1].rgb, wsum > 1e-4 ? acc.a / wsum : c[1][1].a);
-    vec4 lo = vec4(1.0), hi = vec4(0.0);
-    vec3 clo = vec3(1.0), chi = vec3(0.0);
+    mediump vec4 o = vec4(abs(csum) > 1e-4 ? acc.rgb / csum : c[1][1].rgb, wsum > 1e-4 ? acc.a / wsum : c[1][1].a);
+    mediump vec4 lo = vec4(1.0), hi = vec4(0.0);
+    mediump vec3 clo = vec3(1.0), chi = vec3(0.0);
     bool any = false;
     for (int j = 1; j <= 2; j++)
         for (int i = 1; i <= 2; i++) {

@@ -94,7 +94,8 @@ VkPhysicalDeviceProperties props;
 PFN_vkCmdPushDescriptorSetKHR vkPushDescriptors;
 VkFormat depth_format = VK_FORMAT_D32_SFLOAT_S8_UINT;
 bool has_stencil_export = false, has_local_read = false, has_logic_op = false;
-bool has_store_op_none = false, has_lazy_mem = false, has_ms_r2ss = false;
+bool has_store_op_none = false, has_lazy_mem = false, has_ms_r2ss = false, has_custom_border = false;
+bool is_turnip = false, is_adreno = false;
 u32 S = 1;                     // internal resolution scale
 u32 MS = 1;                    // MSAA samples (GPU_MSAA)
 u32 aniso = 1;                 // max anisotropy (GPU_ANISO)
@@ -1045,8 +1046,9 @@ LoadAction sync_rt(GRT &r) {
     const u32 W = r.w * S, H = r.h * S;
     const Slice upd = arena((size_t)W * H * 4), ups = arena((size_t)W * H);
     const u32 prm[4] = {r.w, r.h, S, r.fmt};
+    const u32 d24[4] = {depth_format == VK_FORMAT_D24_UNORM_S8_UINT ? 1u : 0u, 0, 0, 0};
     dispatch(cb, K_DEC_DEPTH, {kb(0, raw, rt_bytes(r)), kb(1, upd, (size_t)W * H * 4), kb(2, ups, (size_t)W * H)}, prm,
-             nullptr, W, H);
+             d24, W, H);
     barrier(cb);
     const VkBufferImageCopy cd = buf_copy(upd.off, W, H, VK_IMAGE_ASPECT_DEPTH_BIT);
     vkCmdCopyBufferToImage(cb, upd.buf->b, r.tex->img, VK_IMAGE_LAYOUT_GENERAL, 1, &cd);
@@ -1095,7 +1097,8 @@ void write_back_depth(GRT &r) {
     stage_dbytes->flush();
     barrier(cb);
     const u32 prm[4] = {r.w, r.h, S, r.fmt};
-    dispatch(cb, K_ENC_DEPTH, {kb(0, *stage_depth), kb(1, *stage_stencil), kb(2, *stage_dbytes)}, prm, nullptr, r.w, r.h);
+    const u32 d24[4] = {depth_format == VK_FORMAT_D24_UNORM_S8_UINT ? 1u : 0u, 0, 0, 0};
+    dispatch(cb, K_ENC_DEPTH, {kb(0, *stage_depth), kb(1, *stage_stencil), kb(2, *stage_dbytes)}, prm, d24, r.w, r.h);
     wait_value(submit(), "depth write-back", r.addr);
     stage_dbytes->invalidate();
     r.gpu_newer = false;
@@ -1480,21 +1483,34 @@ const Img *get_texture(const TexEntry *e, const TexUnitState *up = nullptr, u32 
     return m.tex.get();
 }
 
-std::unordered_map<u64, VkSampler> sampler_cache;
+struct SamplerKey {
+    u64 base;
+    u32 border;
+    bool operator==(const SamplerKey &) const = default;
+};
+struct SamplerKeyHash {
+    size_t operator()(const SamplerKey &k) const {
+        return std::hash<u64>{}(k.base) ^ (std::hash<u32>{}(k.border) * 0x9e3779b97f4a7c15ULL);
+    }
+};
+std::unordered_map<SamplerKey, VkSampler, SamplerKeyHash> sampler_cache;
 VkSamplerAddressMode addr_mode(u32 wrap) {
     switch (wrap) {
+    case 1: return has_custom_border ? VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER : VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     case 2:
     case 6:
     case 7: return VK_SAMPLER_ADDRESS_MODE_REPEAT;
     case 3: return VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT;
-    default: return VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;  // border modes are emulated in the shader
+    default: return VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;  // wrap 5 (half-border) & fallback emulated in shader
     }
 }
 // ul: log2 of the texture's upscale factor (its first ul levels come before the game's level 0)
 VkSampler get_sampler(const TexUnitState &tu, u32 levels, u32 ul = 0, bool hd_mips = false) {
-    const u64 key = (u64)ul << 28 | (u64)aniso << 22 | (u64)tu.mag_linear | (u64)tu.min_linear << 1 |
-                    (u64)tu.mip_linear << 2 | (u64)tu.wrap_s << 3 | (u64)tu.wrap_t << 6 | (u64)levels << 9 |
-                    (u64)(tu.min_level & 15) << 14 | (u64)(tu.max_level & 15) << 18 | ((u64)hd_mips << 33);
+    const bool use_custom_border = has_custom_border && (tu.wrap_s == 1 || tu.wrap_t == 1);
+    const u64 base = (u64)ul << 28 | (u64)aniso << 22 | (u64)tu.mag_linear | (u64)tu.min_linear << 1 |
+                     (u64)tu.mip_linear << 2 | (u64)tu.wrap_s << 3 | (u64)tu.wrap_t << 6 | (u64)levels << 9 |
+                     (u64)(tu.min_level & 15) << 14 | (u64)(tu.max_level & 15) << 18 | ((u64)hd_mips << 33);
+    const SamplerKey key{base, use_custom_border ? tu.border : 0u};
     auto it = sampler_cache.find(key);
     if (it != sampler_cache.end()) return it->second;
     const u32 glevels = levels - ul;  // the game's
@@ -1532,6 +1548,18 @@ VkSampler get_sampler(const TexUnitState &tu, u32 levels, u32 ul = 0, bool hd_mi
         ci.anisotropyEnable = VK_TRUE;
         ci.maxAnisotropy = (float)aniso;
     }
+#ifdef VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME
+    VkSamplerCustomBorderColorCreateInfoEXT cbci{VK_STRUCTURE_TYPE_SAMPLER_CUSTOM_BORDER_COLOR_CREATE_INFO_EXT};
+    if (use_custom_border) {
+        cbci.customBorderColor.float32[0] = (tu.border & 0xff) / 255.0f;
+        cbci.customBorderColor.float32[1] = ((tu.border >> 8) & 0xff) / 255.0f;
+        cbci.customBorderColor.float32[2] = ((tu.border >> 16) & 0xff) / 255.0f;
+        cbci.customBorderColor.float32[3] = (tu.border >> 24) / 255.0f;
+        cbci.format = VK_FORMAT_UNDEFINED;
+        ci.borderColor = VK_BORDER_COLOR_FLOAT_CUSTOM_EXT;
+        ci.pNext = &cbci;
+    }
+#endif
     VkSampler s;
     VK_CHECK(vkCreateSampler(dev, &ci, nullptr, &s));
     sampler_cache[key] = s;
@@ -1713,41 +1741,46 @@ void vs_kernels_init() {
     LOG("gpu vulkan: %zu known vertex programs (%zu shipped, %zu in %s), compiling in the background\n", vk_cache.size(), vs_list.shipped, vs_list.items.size() - vs_list.shipped, vs_list.user_path.c_str());
 }
 
+void init_pcache() {
+    if (pcache != VK_NULL_HANDLE) return;
+    char tid[20];
+    snprintf(tid, sizeof tid, "%016llx", (unsigned long long)g_game.program_id);
+    const std::string dir = g_save_base + "/shadercache";
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    pcache_path = dir + "/" + tid + ".vkpc";
+    std::vector<u8> data;
+    auto read_pcache = [&](const std::string &path) {
+        if (FILE *f = fopen(path.c_str(), "rb")) {
+            u8 b[65536];
+            size_t n;
+            while ((n = fread(b, 1, sizeof b, f)) > 0) data.insert(data.end(), b, b + n);
+            fclose(f);
+            return true;
+        }
+        return false;
+    };
+    if (!read_pcache(pcache_path) && read_pcache(pcache_path + ".tmp"))
+        LOG("gpu vulkan: loaded pipeline cache fallback from %s.tmp (%zu bytes)\n", pcache_path.c_str(), data.size());
+    VkPipelineCacheCreateInfo ci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+    ci.initialDataSize = data.size();
+    ci.pInitialData = data.empty() ? nullptr : data.data();
+    if (vkCreatePipelineCache(dev, &ci, nullptr, &pcache) != VK_SUCCESS) {
+        ci.initialDataSize = 0;
+        ci.pInitialData = nullptr;
+        vkCreatePipelineCache(dev, &ci, nullptr, &pcache);
+    }
+}
+
 void pipelines_init() {
     sync_shaders = getenv("GPU_SYNC_SHADERS") != nullptr;
     verify_keys = getenv("GPU_VERIFY_KEYS") != nullptr;
-    char tid[20];
-    snprintf(tid, sizeof tid, "%016llx", (unsigned long long)g_game.program_id);
     const double t0 = now_ms();
     const std::string dir = g_save_base + "/shadercache";
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
     vs_kernels_init();
-    // the driver's compiled pipelines from earlier runs
-    {
-        pcache_path = dir + "/" + tid + ".vkpc";
-        std::vector<u8> data;
-        auto read_pcache = [&](const std::string &path) {
-            if (FILE *f = fopen(path.c_str(), "rb")) {
-                u8 b[65536];
-                size_t n;
-                while ((n = fread(b, 1, sizeof b, f)) > 0) data.insert(data.end(), b, b + n);
-                fclose(f);
-                return true;
-            }
-            return false;
-        };
-        if (!read_pcache(pcache_path) && read_pcache(pcache_path + ".tmp"))
-            LOG("gpu vulkan: loaded pipeline cache fallback from %s.tmp (%zu bytes)\n", pcache_path.c_str(), data.size());
-        VkPipelineCacheCreateInfo ci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
-        ci.initialDataSize = data.size();
-        ci.pInitialData = data.empty() ? nullptr : data.data();
-        if (vkCreatePipelineCache(dev, &ci, nullptr, &pcache) != VK_SUCCESS) {
-            ci.initialDataSize = 0;
-            ci.pInitialData = nullptr;
-            vkCreatePipelineCache(dev, &ci, nullptr, &pcache);
-        }
-    }
+    init_pcache();
     if (getenv("GPU_NO_PRECOMPILE")) {
         LOG("gpu vulkan: GPU_NO_PRECOMPILE: no known pipelines built ahead\n");
         return;
@@ -1988,7 +2021,8 @@ PendingXfer *defer_depth_writeback(GRT &r) {
     vkCmdCopyImageToBuffer(cb, r.tex->img, VK_IMAGE_LAYOUT_GENERAL, stage_stencil->b, 1, &cs);
     barrier(cb);
     const u32 prm[4] = {r.w, r.h, S, r.fmt};
-    dispatch(cb, K_ENC_DEPTH, {kb(0, *stage_depth), kb(1, *stage_stencil), kb(2, *op->gbytes)}, prm, nullptr, r.w, r.h);
+    const u32 d24[4] = {depth_format == VK_FORMAT_D24_UNORM_S8_UINT ? 1u : 0u, 0, 0, 0};
+    dispatch(cb, K_ENC_DEPTH, {kb(0, *stage_depth), kb(1, *stage_stencil), kb(2, *op->gbytes)}, prm, d24, r.w, r.h);
     op->tl = submit();
     r.gpu_newer = false;
     pending.push_back(std::move(op));
@@ -2170,7 +2204,7 @@ VkPipeline make_kernel(const char *src, const char *name, VkPipelineLayout layou
     ci.stage.pName = "main";
     ci.layout = layout ? layout : k_layout;
     VkPipeline p = VK_NULL_HANDLE;
-    if (vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &ci, nullptr, &p) != VK_SUCCESS) p = VK_NULL_HANDLE;
+    if (vkCreateComputePipelines(dev, pcache, 1, &ci, nullptr, &p) != VK_SUCCESS) p = VK_NULL_HANDLE;
     vkDestroyShaderModule(dev, m, nullptr);
     return p;
 }
@@ -2282,7 +2316,17 @@ bool init_device() {
         return false;
     }
     phys = pds[pick];
-    vkGetPhysicalDeviceProperties(phys, &props);
+    VkPhysicalDeviceDriverProperties drv_props{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+    VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+    p2.pNext = &drv_props;
+    vkGetPhysicalDeviceProperties2(phys, &p2);
+    props = p2.properties;
+    is_adreno = props.vendorID == 0x5143;
+    is_turnip = drv_props.driverID == VK_DRIVER_ID_MESA_TURNIP;
+    if (is_turnip || is_adreno)
+        LOG("gpu vulkan: detected %s%s%s (%s %s, driverID=%d, vendorID=0x%04x)\n",
+            is_adreno ? "Adreno" : "", (is_adreno && is_turnip) ? "/" : "", is_turnip ? "Turnip" : "",
+            drv_props.driverName, drv_props.driverInfo, (int)drv_props.driverID, props.vendorID);
     u32 nq = 0;
     vkGetPhysicalDeviceQueueFamilyProperties(phys, &nq, nullptr);
     std::vector<VkQueueFamilyProperties> qf(nq);
@@ -2337,6 +2381,12 @@ bool init_device() {
 #else
     const bool ms_r2ss_ext = false;
 #endif
+#ifdef VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME
+    const bool custom_border_ext =
+        !disabled("custom_border") && has_ext(dep, VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME);
+#else
+    const bool custom_border_ext = false;
+#endif
     {
         VkPhysicalDeviceMemoryProperties mp{};
         vkGetPhysicalDeviceMemoryProperties(phys, &mp);
@@ -2356,6 +2406,10 @@ bool init_device() {
     VkPhysicalDeviceMultisampledRenderToSingleSampledFeaturesEXT msr2ssf{
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTISAMPLED_RENDER_TO_SINGLE_SAMPLED_FEATURES_EXT};
 #endif
+#ifdef VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME
+    VkPhysicalDeviceCustomBorderColorFeaturesEXT cbcf{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT};
+#endif
     VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
     VkPhysicalDeviceVulkan12Features f12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
     VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
@@ -2370,6 +2424,9 @@ bool init_device() {
 #endif
 #ifdef VK_EXT_MULTISAMPLED_RENDER_TO_SINGLE_SAMPLED_EXTENSION_NAME
     if (ms_r2ss_ext) { *f_tail = &msr2ssf; f_tail = &msr2ssf.pNext; }
+#endif
+#ifdef VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME
+    if (custom_border_ext) { *f_tail = &cbcf; f_tail = &cbcf.pNext; }
 #endif
     vkGetPhysicalDeviceFeatures2(phys, &f2);
     if (!f13.dynamicRendering || !f13.synchronization2 || !f12.timelineSemaphore ||
@@ -2396,7 +2453,7 @@ bool init_device() {
         ifi.format = VK_FORMAT_R8G8B8A8_UNORM;
         ifi.type = VK_IMAGE_TYPE_2D;
         ifi.tiling = VK_IMAGE_TILING_OPTIMAL;
-        ifi.usage = kColorUsage;
+        ifi.usage = kColorUsage & ~VK_IMAGE_USAGE_STORAGE_BIT;
         ifi.flags = VK_IMAGE_CREATE_MULTISAMPLED_RENDER_TO_SINGLE_SAMPLED_BIT_EXT;
         VkImageFormatProperties2 ifp{VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2};
         if (vkGetPhysicalDeviceImageFormatProperties2(phys, &ifi, &ifp) != VK_SUCCESS) {
@@ -2406,6 +2463,13 @@ bool init_device() {
     }
 #else
     has_ms_r2ss = false;
+#endif
+#ifdef VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME
+    has_custom_border = custom_border_ext && cbcf.customBorderColors && cbcf.customBorderColorWithoutFormat;
+    VkPhysicalDeviceCustomBorderColorFeaturesEXT ecbc{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT};
+#else
+    has_custom_border = false;
 #endif
     VkPhysicalDeviceVulkan13Features e13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
     VkPhysicalDeviceVulkan12Features e12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
@@ -2443,6 +2507,15 @@ bool init_device() {
         e_tail = &emsr2ss.pNext;
     }
 #endif
+#ifdef VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME
+    if (has_custom_border) {
+        dexts.push_back(VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME);
+        ecbc.customBorderColors = VK_TRUE;
+        ecbc.customBorderColorWithoutFormat = VK_TRUE;
+        *e_tail = &ecbc;
+        e_tail = &ecbc.pNext;
+    }
+#endif
     // A second queue is reserved for SDL's renderer when presenting on this device. Single-queue families
     // (Adreno 6xx / Turnip expose one) share it: submissions are ordered by the timeline semaphore and by
     // submission order on the UI thread.
@@ -2473,12 +2546,18 @@ bool init_device() {
     vkGetDeviceQueue(dev, qfam, nqueues > 1 ? 1 : 0, &queue);
     if (present_ok) vkGetDeviceQueue(dev, qfam, 0, &sdl_queue);
     vkPushDescriptors = (PFN_vkCmdPushDescriptorSetKHR)vkGetDeviceProcAddr(dev, "vkCmdPushDescriptorSetKHR");
-    // depth / stencil format
+    // depth / stencil format (prefer D24S8: 4 B/px vs D32S8's 8 B/px for GMEM tile budget)
     VkFormatProperties fp;
-    vkGetPhysicalDeviceFormatProperties(phys, VK_FORMAT_D32_SFLOAT_S8_UINT, &fp);
-    if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT)) {
-        LOG("gpu vulkan: %s has no D32S8 depth format, using the software renderer\n", props.deviceName);
-        return false;
+    vkGetPhysicalDeviceFormatProperties(phys, VK_FORMAT_D24_UNORM_S8_UINT, &fp);
+    if (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) {
+        depth_format = VK_FORMAT_D24_UNORM_S8_UINT;
+    } else {
+        vkGetPhysicalDeviceFormatProperties(phys, VK_FORMAT_D32_SFLOAT_S8_UINT, &fp);
+        if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT)) {
+            LOG("gpu vulkan: %s has no D24S8 or D32S8 depth format, using the software renderer\n", props.deviceName);
+            return false;
+        }
+        depth_format = VK_FORMAT_D32_SFLOAT_S8_UINT;
     }
     VmaAllocatorCreateInfo vi{};
     vi.physicalDevice = phys;
@@ -2640,6 +2719,7 @@ bool vk_init() {
     if (!init_device()) return false;
     // shaders
     vs_module = make_module(compile_glsl(kVkVertexGLSL, shaderc_vertex_shader, "vertex shader"));
+    init_pcache();
     full_module = make_module(compile_glsl(kVkFullGLSL, shaderc_vertex_shader, "full-screen vertex shader"));
     const char *ksrc[K_COUNT] = {kVkRotGLSL,       kVkEncGLSL,   kVkDecGLSL,  kVkDecDepthGLSL,
                                  kVkEncDepthGLSL,  kVkTconvGLSL, kVkXferGLSL, kVkSnapGLSL};
@@ -2718,8 +2798,9 @@ bool vk_init() {
         props.deviceName, nv ? dv >> 22 : VK_API_VERSION_MAJOR(dv), nv ? (dv >> 14) & 0xff : VK_API_VERSION_MINOR(dv),
         nv ? (dv >> 6) & 0xff : VK_API_VERSION_PATCH(dv), scale_fixed ? "" : "auto, now ", S, MS, aniso,
         has_logic_op ? "" : ", no logic ops", has_local_read ? "" : ", no blending in shaders");
-    LOG("gpu vulkan: TBDR/GMEM features: lazy_mem=%d store_op_none=%d local_read=%d ms_r2ss=%d\n",
-        has_lazy_mem ? 1 : 0, has_store_op_none ? 1 : 0, has_local_read ? 1 : 0, has_ms_r2ss ? 1 : 0);
+    LOG("gpu vulkan: TBDR/GMEM features: lazy_mem=%d store_op_none=%d local_read=%d ms_r2ss=%d custom_border=%d\n",
+        has_lazy_mem ? 1 : 0, has_store_op_none ? 1 : 0, has_local_read ? 1 : 0, has_ms_r2ss ? 1 : 0,
+        has_custom_border ? 1 : 0);
     if (!has_stencil_export && MS > 1) LOG("gpu vulkan: no stencil export: MSAA stencil restored a bit at a time\n");
     pipelines_init();
     return true;

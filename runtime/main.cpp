@@ -92,7 +92,8 @@ int main(int argc, char **argv) {
     const std::filesystem::path sdcard_mm3d = "/sdcard/MM3D";
     std::error_code save_ec;
     std::filesystem::create_directories(sdcard_mm3d, save_ec);
-    const bool use_sdcard = !save_ec && std::filesystem::is_directory(sdcard_mm3d, save_ec);
+    const bool use_sdcard = !save_ec && std::filesystem::is_directory(sdcard_mm3d, save_ec) &&
+                            access(sdcard_mm3d.c_str(), W_OK | X_OK) == 0;
     g_save_base = use_sdcard ? sdcard_mm3d.string() : internal_base;
     if (use_sdcard) {
         const std::filesystem::path old_root = std::filesystem::path(internal_base) / "0004000000125600";

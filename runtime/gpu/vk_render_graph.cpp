@@ -225,6 +225,23 @@ namespace {
 bool is_depth(VkFormat f) {
     return f == VK_FORMAT_D32_SFLOAT_S8_UINT || f == VK_FORMAT_D24_UNORM_S8_UINT;
 }
+VkFormat rg_to_vk_format(RgFormat f) {
+    switch (f) {
+        case RgFormat::R8G8B8A8_UNORM:     return VK_FORMAT_R8G8B8A8_UNORM;
+        case RgFormat::D32_SFLOAT_S8_UINT: return VK_FORMAT_D32_SFLOAT_S8_UINT;
+        case RgFormat::D24_UNORM_S8_UINT:  return VK_FORMAT_D24_UNORM_S8_UINT;
+        case RgFormat::D16_UNORM:          return VK_FORMAT_D16_UNORM;
+        default:                           return VK_FORMAT_R8G8B8A8_UNORM;
+    }
+}
+VkAttachmentLoadOp rg_to_vk_load_op(RgLoadOp op) {
+    switch (op) {
+        case RgLoadOp::Clear:    return VK_ATTACHMENT_LOAD_OP_CLEAR;
+        case RgLoadOp::Load:     return VK_ATTACHMENT_LOAD_OP_LOAD;
+        case RgLoadOp::DontCare:
+        default:                 return VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    }
+}
 u32 memory_type_index(VkPhysicalDevice phys, u32 type_bits, VkMemoryPropertyFlags props) {
     VkPhysicalDeviceMemoryProperties mp{};
     vkGetPhysicalDeviceMemoryProperties(phys, &mp);
@@ -241,21 +258,25 @@ bool RenderGraph::ensure_image(ResourceId id) {
     if (res.image != VK_NULL_HANDLE) return true;
     if (res.desc.width == 0 || res.desc.height == 0) return false;
 
-    VkFormat fmt = VK_FORMAT_R8G8B8A8_UNORM;
-    switch (res.desc.format) {
-        case RgFormat::R8G8B8A8_UNORM: fmt = VK_FORMAT_R8G8B8A8_UNORM; break;
-        case RgFormat::D32_SFLOAT_S8_UINT: fmt = VK_FORMAT_D32_SFLOAT_S8_UINT; break;
-        case RgFormat::D24_UNORM_S8_UINT: fmt = VK_FORMAT_D24_UNORM_S8_UINT; break;
-        case RgFormat::D16_UNORM: fmt = VK_FORMAT_D16_UNORM; break;
-        default: fmt = VK_FORMAT_R8G8B8A8_UNORM; break;
-    }
+    VkFormat fmt = rg_to_vk_format(res.desc.format);
+    const bool depth_fmt = is_depth(fmt) || fmt == VK_FORMAT_D16_UNORM;
 
-    VkImageUsageFlags usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
-                              VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
-                              VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
-    if (fmt == VK_FORMAT_D32_SFLOAT_S8_UINT || fmt == VK_FORMAT_D24_UNORM_S8_UINT)
-        usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
-                VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    VkImageUsageFlags usage = 0;
+    if (res.desc.is_transient) {
+        // Transient attachments stay in GMEM/tile memory on TBDR GPUs and must not
+        // include SAMPLED, STORAGE, or TRANSFER_* usage flags.
+        usage = depth_fmt
+            ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
+            : (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT);
+        usage |= VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT;
+    } else {
+        usage = depth_fmt
+            ? (VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+               VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)
+            : (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+               VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+               VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT);
+    }
 
     VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ci.imageType = VK_IMAGE_TYPE_2D;
@@ -272,8 +293,15 @@ bool RenderGraph::ensure_image(ResourceId id) {
 
     VkMemoryRequirements mr{};
     vkGetImageMemoryRequirements(device_, res.image, &mr);
-    u32 mt = memory_type_index(phys_, mr.memoryTypeBits,
+    u32 mt = ~0u;
+    if (res.desc.is_transient) {
+        mt = memory_type_index(phys_, mr.memoryTypeBits,
+                               VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT);
+    }
+    if (mt == ~0u) {
+        mt = memory_type_index(phys_, mr.memoryTypeBits,
                                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    }
     if (mt == ~0u) return false;
     VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
     ai.allocationSize = mr.size;
@@ -448,7 +476,7 @@ void RenderGraph::build_render_pass_info() {
             VkFormat fmt = VK_FORMAT_UNDEFINED;
             VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
             if (res_id < resources_.size()) {
-                fmt = static_cast<VkFormat>(resources_[res_id].desc.format);
+                fmt = rg_to_vk_format(resources_[res_id].desc.format);
                 samples = resources_[res_id].desc.samples;
             }
             VkAttachmentDescription att{};
@@ -471,8 +499,7 @@ void RenderGraph::build_render_pass_info() {
             uint32_t idx = add_attachment(
                 node.color.texture, false,
                 VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                node.color.load_op == RgLoadOp::Clear
-                    ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD,
+                rg_to_vk_load_op(node.color.load_op),
                 node.color.store_op == RgStoreOp::Store
                     ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE);
             VkAttachmentReference ref{};
@@ -487,8 +514,7 @@ void RenderGraph::build_render_pass_info() {
             uint32_t idx = add_attachment(
                 node.depth_stencil->texture, true,
                 VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-                node.depth_stencil->depth_load_op == RgLoadOp::Clear
-                    ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD,
+                rg_to_vk_load_op(node.depth_stencil->depth_load_op),
                 node.depth_stencil->depth_store_op == RgStoreOp::Store
                     ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE);
             ds_ref.attachment = idx;
@@ -553,8 +579,7 @@ void RenderGraph::record_physical_pass(VkCommandBuffer cmd,
     if (node.color.texture != kInvalidResource &&
         node.color.texture < resources_.size()) {
         ca.imageView = resources_[node.color.texture].view;
-        ca.loadOp = (node.color.load_op == RgLoadOp::Clear)
-            ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
+        ca.loadOp = rg_to_vk_load_op(node.color.load_op);
         ca.storeOp = (node.color.store_op == RgStoreOp::Store)
             ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
         ca.clearValue.color.uint32[0] = node.color.clear_color;
@@ -574,8 +599,7 @@ void RenderGraph::record_physical_pass(VkCommandBuffer cmd,
         node.depth_stencil->texture != kInvalidResource &&
         node.depth_stencil->texture < resources_.size()) {
         da.imageView = resources_[node.depth_stencil->texture].view;
-        da.loadOp = (node.depth_stencil->depth_load_op == RgLoadOp::Clear)
-            ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
+        da.loadOp = rg_to_vk_load_op(node.depth_stencil->depth_load_op);
         da.storeOp = (node.depth_stencil->depth_store_op == RgStoreOp::Store)
             ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
         da.clearValue.depthStencil.depth = node.depth_stencil->clear_depth;
