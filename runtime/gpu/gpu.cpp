@@ -186,8 +186,9 @@ void worker_main(u32 tid) {
     pthread_setname_np(pthread_self(), "gpu-pool");
 #endif
 #ifdef __ANDROID__
-    platform::set_thread_cores(platform::CoreClass::Little);
-    constexpr u32 kSpinLimit = 800;
+    // Vertex shading fallback runs heavy float/SIMD work; Little cores (A510) bottleneck gx.
+    // Leave unpinned (or Big) so the scheduler uses fast cores when available.
+    constexpr u32 kSpinLimit = 48;
 #else
     constexpr u32 kSpinLimit = 20000;
 #endif
@@ -216,7 +217,7 @@ void pool_init() {
     if (!workers.empty()) return;
     u32 hw = std::thread::hardware_concurrency();
 #ifdef __ANDROID__
-    u32 n = std::min<u32>(4, hw / 2);  // big.LITTLE: leave cores for the GX thread, SDL and the guest
+    u32 n = std::min<u32>(3, hw / 2);  // leave cores for gx, SDL and the guest
 #else
     u32 n = hw > 2 ? hw - 2 : 0;
     if (n > 8) n = 8;
@@ -232,7 +233,12 @@ u32 pool_threads() { return (u32)workers.size() + 1; }
 
 void parallel_for(u32 n, const std::function<void(u32, u32)> &fn) {
     if (n == 0) return;
-    if (n == 1 || workers.empty()) {
+#ifdef __ANDROID__
+    constexpr u32 kInlineLimit = 3;
+#else
+    constexpr u32 kInlineLimit = 1;
+#endif
+    if (n <= kInlineLimit || workers.empty()) {
         for (u32 i = 0; i < n; i++) fn(i, 0);
         return;
     }

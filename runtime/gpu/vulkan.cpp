@@ -2860,13 +2860,9 @@ VkPipeline build_vs_pipeline(const VsBlob &v) {
     const auto spv = compile_glsl(std::string(kVkVsCommonGLSL) + src, shaderc_compute_shader, "vertex kernel");
     const double t1 = now_ms();
 #ifdef __ANDROID__
-    // Turnip/NIR on Adreno 6xx can hang forever inside vkCreateComputePipelines on huge unspecialized (spec=0)
-    // vertex kernels (~49k SPIR-V words), pinning vk-vertex-progs at 200% CPU. Let the CPU shade those few draws
-    // while keeping all small specialized (spec=1) kernels on the GPU.
-    if (!used_spec && spv.size() > 20000) {
-        if (g_stats)
-            LOG("gpu vulkan: vs %016llx e%u spec=0 skipped on Android (%zu spv words > 20000)\n",
-                (unsigned long long)ph, v.entry, spv.size());
+    // Turnip/NIR on Adreno can hang inside vkCreateComputePipelines on large vertex kernels
+    // (> 20k SPIR-V words, whether spec=0 or spec=1), pinning vk-vertex-progs at ~200% CPU.
+    if (spv.size() > 20000) {
         return VK_NULL_HANDLE;
     }
 #endif
@@ -2928,6 +2924,10 @@ void vk_flush(const RTConfig &rt, const MBatch &mb) {
     }
     const double t0 = g_stats ? now_ms() : 0;
     flushes++;
+    if (flushes % 1000 == 0) {
+        LOG("gpu vulkan: flushes=%llu vs_built=%u vs_fail=%u cpu_draws=%u\n",
+            (unsigned long long)flushes, vkstats.built, vkstats.fail, vkstats.cpu_draws);
+    }
     static u32 seen_texpack_gen = 0;
     if (const u32 tg = texpack::generation(); tg != seen_texpack_gen) {
         drain_all();

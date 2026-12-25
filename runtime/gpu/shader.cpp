@@ -1046,6 +1046,22 @@ struct SpecGen {
     const u8 (*iu)[4];
     int loops = 0, ifs = 0, calls = 0, counter = 0;
     bool fail = false;
+    const char *fail_why = nullptr;
+    u32 fail_op = 0, fail_pc = 0, fail_dst = 0, fail_num = 0, fail_e = 0;
+    bool set_fail(const char *why, const DInst *I = nullptr, u32 pc = 0, u32 e = 0) {
+        fail = true;
+        if (!fail_why) {
+            fail_why = why;
+            fail_pc = pc;
+            fail_e = e;
+            if (I) {
+                fail_op = I->op;
+                fail_dst = I->fdst;
+                fail_num = I->fnum;
+            }
+        }
+        return false;
+    }
     // end-check addresses of the active regions: shader_run tests every region type against the address
     // after the last executed instruction, so two active regions must never share one
     std::vector<u32> ends;
@@ -1066,7 +1082,7 @@ struct SpecGen {
         u32 i = s;
         while (i < e && !fail) {
             if (w.o.size() > 400000) {
-                fail = true;
+                set_fail("size>400k", nullptr, i, e);
                 break;
             }
             if (i >= n) {  // past the program: shader_run stops
@@ -1087,10 +1103,7 @@ struct SpecGen {
             case OP_BREAK:
             case OP_BREAKC:
                 if (!loops) break;  // outside loops: no effect
-                if (!in_loop || ifs || calls) {
-                    fail = true;
-                    return false;
-                }
+                if (!in_loop || ifs || calls) return set_fail("break_nested", &I, i, e);
                 if (I.op == OP_BREAK) {
                     w.f("    aL += %d; break;\n", inc);
                     return false;
@@ -1099,10 +1112,7 @@ struct SpecGen {
                 break;
             case OP_JMPU:
             case OP_JMPC: {
-                if (dst <= i || dst >= e) {
-                    fail = true;
-                    return false;
-                }
+                if (dst <= i || dst >= e) return set_fail("jmp_range", &I, i, e);
                 if (I.op == OP_JMPU) {
                     if (((b >> I.bid) & 1) == !(num & 1)) cont = dst;
                     break;
@@ -1117,40 +1127,27 @@ struct SpecGen {
             case OP_CALL:
             case OP_CALLC:
             case OP_CALLU: {
-                if (num == 0 || dst + num == i + 1 || dst + num > n || calls >= 3 || !ends_plain(dst, dst + num)) {
-                    fail = true;
-                    return false;
-                }
+                if (num == 0 || dst + num == i + 1 || dst + num > n || calls >= 3 || !ends_plain(dst, dst + num))
+                    return set_fail("call_shape", &I, i, e);
                 if (I.op == OP_CALLU && !((b >> I.bid) & 1)) break;
                 const bool dyn = I.op == OP_CALLC;
-                if (!enter(dst + num)) {
-                    fail = true;
-                    return false;
-                }
+                if (!enter(dst + num)) return set_fail("call_enter", &I, i, e);
                 if (dyn) w.o += "    if (" + w.cond(I) + ") {\n";
                 calls++;
                 block(dst, dst + num, false, 0);
                 calls--;
                 ends.pop_back();
                 if (dyn) w.o += "    }\n";
-                if (cont == e) {  // shader_run would not pop the enclosing region on the return
-                    fail = true;
-                    return false;
-                }
+                if (cont == e) return set_fail("call_cont_e", &I, i, e);
                 break;
             }
             case OP_IFU:
             case OP_IFC: {
-                if (dst < i + 1 || dst + num > e || ifs >= 7 || !ends_plain(i + 1, dst) || !ends_plain(dst, dst + num)) {
-                    fail = true;
-                    return false;
-                }
+                if (dst < i + 1 || dst + num > e || ifs >= 8 || !ends_plain(i + 1, dst) || !ends_plain(dst, dst + num))
+                    return set_fail("if_shape", &I, i, e);
                 cont = dst + num;
                 const bool taken = I.op == OP_IFC || ((b >> I.bid) & 1);
-                if (taken && !enter(dst)) {  // the true branch is a region ending at dst
-                    fail = true;
-                    return false;
-                }
+                if (taken && !enter(dst)) return set_fail("if_enter", &I, i, e);
                 ifs++;
                 if (I.op == OP_IFU) {
                     if (taken) block(i + 1, dst, false, 0);
@@ -1168,21 +1165,13 @@ struct SpecGen {
                 }
                 if (taken) ends.pop_back();
                 ifs--;
-                if (cont == e && cont != i + 1) {
-                    fail = true;
-                    return false;
-                }
+                if (cont == e && cont != i + 1) return set_fail("if_cont_e", &I, i, e);
                 break;
             }
             case OP_LOOP: {
-                if (dst < i + 1 || dst + 1 > e || loops >= 3 || !(plain(P->ins[dst]) || P->ins[dst].op == OP_BREAKC)) {
-                    fail = true;
-                    return false;
-                }
-                if (!enter(dst + 1)) {
-                    fail = true;
-                    return false;
-                }
+                if (dst < i + 1 || dst + 1 > e || loops >= 3 || !(plain(P->ins[dst]) || P->ins[dst].op == OP_BREAKC))
+                    return set_fail("loop_shape", &I, i, e);
+                if (!enter(dst + 1)) return set_fail("loop_enter", &I, i, e);
                 const u8 *l = iu[I.iid];
                 const int k = counter++;
                 w.f("    aL = %d;\n    for (uint it%d = 0; it%d < %uu; it%d++) {\n", l[1], k, k, l[0] + 1u, k);
@@ -1197,15 +1186,11 @@ struct SpecGen {
                 w.f("    aL += %d;\n    }\n", l[2]);
                 if (loops) w.f("    aL = %d;\n", l[1]);  // shader_run restores the counter it saved: this loop's start
                 cont = dst + 1;
-                if (cont == e) {
-                    fail = true;
-                    return false;
-                }
+                if (cont == e) return set_fail("loop_cont_e", &I, i, e);
                 break;
             }
             default:  // EMIT/SETEMIT
-                fail = true;
-                return false;
+                return set_fail("emit", &I, i, e);
             }
             i = cont;
         }

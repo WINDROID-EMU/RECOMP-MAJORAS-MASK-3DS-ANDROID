@@ -498,7 +498,8 @@ void vtx_finish_jobs() {
     if (g_trace) LOG("gpu trace: finish %u jobs, %u indices\n", njobs, pending_indices);
     double t0 = g_stats ? now_ms() : 0;
     // vertex shading
-    constexpr u32 VCHUNK = 64, TCHUNK = 96;
+    const u32 VCHUNK = hw_active() ? 128 : 64;
+    constexpr u32 TCHUNK = 96;
     shade_tasks.clear();
     for (u32 ji = 0; ji < njobs; ji++) {
         DrawJob &j = *jobs[ji];
