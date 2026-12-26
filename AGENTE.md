@@ -52,10 +52,12 @@ a integridade da renderização.
     de execução.
 11. Não recompilar shaders ou pipelines sem necessidade.
 12. Manter caminhos alternativos para recursos opcionais.
-13. Documentar cada alteração, seu motivo, riscos e resultados.
+13. Documentar cada alteração, seu motivo, riscos e resultados diretamente no código (comentários claros) e no registro de trabalho.
 14. Manter uma versão estável que possa ser restaurada.
 15. Priorizar desempenho sustentável, não apenas resultados de benchmark
     curtos.
+16. **ORDEM OBRIGATÓRIA — NUNCA DESATIVAR VULKAN NO ANDROID:** `RECOMP_VULKAN=ON` (com `volk`, `libadrenotools`/Turnip e cache de shaders) é **obrigatório** em qualquer build Android (`android/app/build.gradle.kts` e `android/build_apk.sh`). É proibido desativar `RECOMP_VULKAN` ou compilar o APK sem Vulkan/Turnip ativo.
+17. **ORDEM OBRIGATÓRIA — DOCUMENTAÇÃO NO CÓDIGO:** toda alteração feita no código deve ser documentada com comentários objetivos explicando o motivo e o comportamento esperado.
 
 ## 3. Otimização da CPU e ARM64
 

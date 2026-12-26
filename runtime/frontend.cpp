@@ -32,6 +32,7 @@
 #include "onescreen.h"
 #include "profile.h"
 #include "menu.h"
+#include "mm3d_dekui.h"
 #include "services/services.h"
 #include "settings.h"
 #include "stacks.h"
@@ -379,6 +380,7 @@ void frontend_init() {
     if (g_settings.split) frontend_set_split(true);
     profile::load();
     stacks::init();
+    if (g_game.program_id == 0x0004000000125600ull) mm3d_dekui::init();
 }
 
 // ---- what the in-game menu changes (runtime/menu.mm)
@@ -739,6 +741,7 @@ struct Placement {
     bool panel = false;         // the bottom screen is a panel over the top one (profile "focus panel")
     bool card = false;          // ... drawn as a card (it is opaque), else floating on its own alpha
     bool file_select = false;   // MM3D Select File: custom compact info card + cropped save slots
+    bool mm3d_desc_beside = false;  // MM3D Items/Masks/Gear: crop top-screen description box beside bottom panel
 };
 static float panel_anim;  // 0..1: the panel coming in / going out
 static Placement placement;
@@ -990,9 +993,12 @@ static void place_screens() {
         return;
     }
     // MM3D single-screen menus: keep the top screen full size and compose the active bottom-screen menu
-    // (Items, Masks, Gear, Map, Bomber's Notebook, Ocarina) as a panel over the top screen.
+    // (Items, Masks, Gear, Bomber's Notebook, Ocarina) as a panel over the top screen.
+    // Note: Map (World Map / Song of Soaring / Dungeon Map) already renders on the top screen, so no overlay is drawn over it.
     const Mm3dScreen mm_scr = mm3d_active_screen();
-    if (!manual_flip && (mm3d_pause_screen(mm_scr) || mm_scr == Mm3dScreen::OCARINA)) {
+    if (!manual_flip && (mm_scr == Mm3dScreen::ITEMS || mm_scr == Mm3dScreen::MASKS ||
+                         mm_scr == Mm3dScreen::GEAR || mm_scr == Mm3dScreen::SCHEDULE ||
+                         mm_scr == Mm3dScreen::OCARINA)) {
         panel_anim = std::clamp(panel_anim + 0.2f, 0.0f, 1.0f);
         placement.top = fit(0);
         placement.bottom = {};
@@ -1003,16 +1009,18 @@ static void place_screens() {
         const float k = t.h / 240.0f;
         const float e = 1.0f - (1.0f - panel_anim) * (1.0f - panel_anim);
         const float slide = (1.0f - e) * 14.0f * k;
-        if (mm_scr == Mm3dScreen::MAP || mm_scr == Mm3dScreen::SCHEDULE) {
+        if (mm_scr == Mm3dScreen::SCHEDULE) {
             const float ph = 240.0f * k * 0.88f, pw = ph * (320.0f / 240.0f);
             placement.bottom = {t.x + (t.w - pw) * 0.5f, t.y + (t.h - ph) * 0.5f + slide, pw, ph};
         } else if (mm_scr == Mm3dScreen::OCARINA) {
             const float ph = 240.0f * k * 0.72f, pw = ph * (320.0f / 240.0f);
             placement.bottom = {t.x + t.w - pw - 8.0f * k, t.y + t.h - ph - 8.0f * k + slide, pw, ph};
         } else {
-            // Items, Masks, Gear: dock on the right so the top-screen 3D model & description remain visible
+            // Items, Masks, Gear: dock on the right and crop the top-screen description box to the bottom-left
+            // so all description text remains 100% visible beside the menu.
             const float ph = 240.0f * k * 0.78f, pw = ph * (320.0f / 240.0f);
             placement.bottom = {t.x + t.w - pw - 8.0f * k, t.y + (t.h - ph) * 0.5f + slide, pw, ph};
+            placement.mm3d_desc_beside = true;
         }
         placement.panel = true;
         placement.card = true;
@@ -1384,8 +1392,37 @@ static void present() {
         if (corner) SDL_SetTextureAlphaModFloat(t, 1);
     };
     if (pl.panel) {
-        draw(0);
-        draw_panel(renderer, t_bottom, pl.top, pl.bottom, pl.card, pl.alpha, f);
+        if (pl.mm3d_desc_beside && t_top && pl.bottom.x > pl.top.x + 20.0f) {
+            // Draw only the top header bar, the centered 3D item preview, and the full description box
+            // on the left column (with BLENDMODE_NONE so there is zero ghosting or duplicate text),
+            // then draw the bottom-screen menu panel on the right.
+            const float k = pl.top.h / 240.0f;
+            const float sx = (float)t_top->w / 400.0f, sy = (float)t_top->h / 240.0f;
+            const float left_w = pl.bottom.x - pl.top.x;
+            const float avail_w = std::max(40.0f, left_w - 14.0f * k);
+            const float dh = std::min(76.0f * k, avail_w * (76.0f / 312.0f) * 1.15f);
+            const SDL_FRect hdr_src{0.0f, 0.0f, 400.0f * sx, 28.0f * sy};
+            const SDL_FRect hdr_dst{pl.top.x, pl.top.y, pl.top.w, 28.0f * k};
+            const SDL_FRect desc_src{44.0f * sx, 160.0f * sy, 312.0f * sx, 76.0f * sy};
+            const SDL_FRect desc_dst{pl.top.x + 6.0f * k, pl.top.y + pl.top.h - dh - 8.0f * k, avail_w, dh};
+            const float model_top = pl.top.y + 28.0f * k;
+            const float model_avail_h = std::max(20.0f, desc_dst.y - model_top - 4.0f * k);
+            const float mh = model_avail_h;
+            const float mw = std::min(avail_w, mh * (200.0f / 130.0f));
+            const SDL_FRect model_src{100.0f * sx, 28.0f * sy, 200.0f * sx, 130.0f * sy};
+            const SDL_FRect model_dst{pl.top.x + (left_w - mw) * 0.5f, model_top + (model_avail_h - mh) * 0.5f, mw, mh};
+
+            set_filter(t_top, pl.top.w * f, t_top->w);
+            SDL_SetTextureBlendMode(t_top, SDL_BLENDMODE_NONE);
+            SDL_SetTextureAlphaModFloat(t_top, 1.0f);
+            SDL_RenderTexture(renderer, t_top, &hdr_src, &hdr_dst);
+            SDL_RenderTexture(renderer, t_top, &model_src, &model_dst);
+            SDL_RenderTexture(renderer, t_top, &desc_src, &desc_dst);
+            draw_panel(renderer, t_bottom, {0, 0, 0, pl.top.h}, pl.bottom, pl.card, pl.alpha, f);
+        } else {
+            draw(0);
+            draw_panel(renderer, t_bottom, pl.top, pl.bottom, pl.card, pl.alpha, f);
+        }
         stacks::draw(renderer, pl.bottom, f, pl.alpha);
     } else {
         // the corner screen goes over the main one
@@ -2109,14 +2146,16 @@ void frontend_run() {
 #ifdef __ANDROID__
         if (g_reload_settings.exchange(false)) {
             settings_load();
+            frontend_set_layout(g_settings.layout);
+            apply_layout();
             if (g_settings.scale) frontend_set_scale_mode(g_settings.scale);
             else if (scale_mode >= 0) scale_mode = 0;
             gpu::set_texture_filter(g_settings.tex_filter);
             texpack::reload(g_save_base + "/textures", g_settings.tex_pack);
             touch::invalidate_layout();
             audio::set_volume(g_settings.volume / 100.0f);
-            LOG("frontend: reloaded settings.ini (scale=%d tex_filter=%d volume=%d)\n",
-                g_settings.scale, g_settings.tex_filter, g_settings.volume);
+            LOG("frontend: reloaded settings.ini (scale=%d layout=%d tex_filter=%d volume=%d)\n",
+                g_settings.scale, g_settings.layout, g_settings.tex_filter, g_settings.volume);
         }
         if (g_open_touch_editor.exchange(false)) {
             touch::set_editing(true);

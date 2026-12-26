@@ -1190,18 +1190,6 @@
         renderHudSchema();
         renderLanguageOptions();
         renderCheats();
-      if (window._initialSaveSummary) {
-        window.onSaveUpdated(window._initialSaveSummary);
-      }
-      document.getElementById("btn-import-save")?.addEventListener("click", () => {
-        if (window.AndroidBridge?.importSave) window.AndroidBridge.importSave();
-      });
-      document.getElementById("btn-export-save")?.addEventListener("click", () => {
-        if (window.AndroidBridge?.exportSave) window.AndroidBridge.exportSave();
-      });
-      document.getElementById("btn-backup-save")?.addEventListener("click", () => {
-        if (window.AndroidBridge?.backupSaveLocal) window.AndroidBridge.backupSaveLocal();
-      });
         showToast("Valores padrão restaurados");
       });
       document.getElementById("btn-save-global").addEventListener("click", () => {

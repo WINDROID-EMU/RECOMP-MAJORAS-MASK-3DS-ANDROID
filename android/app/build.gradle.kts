@@ -20,7 +20,8 @@ android {
 
         externalNativeBuild {
             cmake {
-                val enableVulkan = (project.findProperty("RECOMP_VULKAN") as String?) ?: "OFF"
+                // OBRIGATÓRIO: Vulkan (volk + libadrenotools/Turnip) deve permanecer ON por padrão.
+                val enableVulkan = (project.findProperty("RECOMP_VULKAN") as String?) ?: "ON"
                 arguments += listOf(
                     "-DANDROID_STL=c++_shared",
                     "-DGAME=mm3d",

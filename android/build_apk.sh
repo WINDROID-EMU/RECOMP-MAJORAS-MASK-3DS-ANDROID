@@ -6,7 +6,8 @@ ROOT_DIR="$(cd "${ANDROID_DIR}/.." && pwd)"
 GAMECODE_LIB="${ROOT_DIR}/build-android-arm64/libmm3d_gamecode_arm64.a"
 APK_PATH="${ANDROID_DIR}/app/build/outputs/apk/debug/app-debug.apk"
 
-ENABLE_VULKAN=0
+# OBRIGATÓRIO: Vulkan (RECOMP_VULKAN=ON) ativo por padrão para suportar Turnip/libadrenotools.
+ENABLE_VULKAN=1
 for arg in "$@"; do
     case "${arg}" in
         --vulkan)

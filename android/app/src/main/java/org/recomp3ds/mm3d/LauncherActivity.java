@@ -482,9 +482,19 @@ public class LauncherActivity extends Activity {
         if (hasFocus) applyImmersiveFullscreen();
     }
 
+    private static boolean hasValidGameFiles(File dir) {
+        if (dir == null) return false;
+        File exh = new File(dir, "exheader.bin");
+        File code = new File(dir, "code.bin");
+        return exh.isFile() && exh.canRead() && code.isFile() && code.canRead();
+    }
+
+    private File sdcardMm3dDir() {
+        return new File(Environment.getExternalStorageDirectory(), "MM3D");
+    }
+
     private boolean hasGameData() {
-        File g = gameDir();
-        return new File(g, "exheader.bin").isFile() && new File(g, "code.bin").isFile();
+        return hasValidGameFiles(appGameDir()) || hasValidGameFiles(sdcardMm3dDir());
     }
 
     private boolean hasAllFilesPermission() {
@@ -495,9 +505,17 @@ public class LauncherActivity extends Activity {
             && checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
     }
 
-    private File gameDir() {
+    private File appGameDir() {
         File ext = getExternalFilesDir(null);
         return new File(ext != null ? ext : getFilesDir(), "game");
+    }
+
+    private File gameDir() {
+        File appDir = appGameDir();
+        if (hasValidGameFiles(appDir)) return appDir;
+        File sdDir = sdcardMm3dDir();
+        if (hasValidGameFiles(sdDir)) return sdDir;
+        return appDir;
     }
 
     private void setProgressUi(boolean active, boolean indeterminate, int percent, String message) {
@@ -1085,18 +1103,23 @@ public class LauncherActivity extends Activity {
         msg.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         box.addView(msg);
 
+        final AlertDialog[] dialogRef = new AlertDialog[1];
+
         Button btnUpdate = makeButton("Abrir GitHub Releases", 0xFF7C3AED, Color.WHITE);
         btnUpdate.setOnClickListener(v -> {
-            builder.create().dismiss();
+            if (dialogRef[0] != null) dialogRef[0].dismiss();
             openUrlInBrowser(htmlUrl);
         });
         box.addView(btnUpdate);
 
         Button btnLater = makeButton("Depois", 0xFF241833, 0xFFD8CBE8);
-        btnLater.setOnClickListener(v -> builder.create().dismiss());
+        btnLater.setOnClickListener(v -> {
+            if (dialogRef[0] != null) dialogRef[0].dismiss();
+        });
         box.addView(btnLater);
 
         AlertDialog dialog = builder.setView(box).create();
+        dialogRef[0] = dialog;
         if (dialog.getWindow() != null) {
             dialog.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
         }
@@ -1280,13 +1303,13 @@ public class LauncherActivity extends Activity {
 
     private void launchGame() {
         if (isBusy) return;
+        if (!hasAllFilesPermission()) {
+            pendingAutoSetup = !hasGameData();
+            requestManageStorage();
+            return;
+        }
         if (!hasGameData()) {
-            if (!hasAllFilesPermission()) {
-                pendingAutoSetup = true;
-                requestManageStorage();
-            } else {
-                startDownloadFromUrl(DEFAULT_ROM_URL);
-            }
+            startDownloadFromUrl(DEFAULT_ROM_URL);
             return;
         }
         startActivity(new Intent(this, MainActivity.class));

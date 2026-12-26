@@ -90,6 +90,7 @@ target_include_directories(main PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"
     "${ROOT_DIR}/runtime"
     "${ROOT_DIR}/third_party"
+    "${ROOT_DIR}/third_party/mm3d_dekui"
 )
 target_compile_definitions(main PRIVATE
     RECOMP_GAME="${GAME}"
