@@ -287,6 +287,13 @@
             </svg>
             Cheats
           </button>
+          <button class="nav-tab" data-tab="saves">
+            <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z" stroke-linejoin="round" />
+              <path d="M17 21v-8H7v8M7 3v5h8" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            Saves
+          </button>
         </nav>
       </div>
     </aside>
@@ -646,6 +653,50 @@
         </div>
 
         <div id="cheat-options" class="option-list"></div>
+      </section>
+
+      <!-- ABA SAVES -->
+      <section id="tab-saves" class="tab-panel">
+        <div class="section-heading">
+          <h2>Saves</h2>
+          <span>Carregar &amp; Exportar</span>
+        </div>
+
+        <div class="hud-preview-box">
+          Pasta dos saves: <code>/sdcard/MM3D/0004000000125600/savedata</code>. Ao carregar um save, um backup automático do save atual é salvo em <code>backups/</code>.
+        </div>
+
+        <div class="option-list">
+          <div class="option-row">
+            <div class="option-meta">
+              <span class="option-name">Save Atual</span>
+              <span id="save-status-label" class="option-desc">Nenhum save encontrado ainda</span>
+            </div>
+            <div class="option-control">
+              <button id="btn-backup-save" type="button" class="pc-btn">Backup Local</button>
+            </div>
+          </div>
+
+          <div class="option-row">
+            <div class="option-meta">
+              <span class="option-name">Carregar Save</span>
+              <span class="option-desc">Importe um arquivo <code>.zip</code> exportado ou um arquivo <code>save0.bin</code>. Reinicie o jogo após carregar.</span>
+            </div>
+            <div class="option-control">
+              <button id="btn-import-save" type="button" class="pc-btn pc-btn-accent">Carregar Save</button>
+            </div>
+          </div>
+
+          <div class="option-row">
+            <div class="option-meta">
+              <span class="option-name">Exportar Save</span>
+              <span class="option-desc">Salva <code>savedata</code>, <code>extdata</code> e formato em um arquivo <code>.zip</code> para guardar ou transferir.</span>
+            </div>
+            <div class="option-control">
+              <button id="btn-export-save" type="button" class="pc-btn">Exportar .ZIP</button>
+            </div>
+          </div>
+        </div>
       </section>
     </main>
 
@@ -1056,8 +1107,16 @@
         if (d.texPackDownload && (d.texPackDownload.active || d.texPackDownload.status)) {
           window._initialTexPackDl = d.texPackDownload;
         }
+        if (d.saveInfo && d.saveInfo.summary) {
+          window._initialSaveSummary = d.saveInfo.summary;
+        }
       } catch (e) { console.warn(e); }
     }
+
+    window.onSaveUpdated = function (summary) {
+      const lbl = document.getElementById("save-status-label");
+      if (lbl) lbl.textContent = summary || "Nenhum save encontrado ainda";
+    };
 
     window.onTexPackDownloadProgress = function (percent, status, active) {
       const wrap = document.getElementById("texpack-dl-wrap");
@@ -1101,6 +1160,18 @@
       renderLanguageOptions();
       initLanguageEvents();
       renderCheats();
+      if (window._initialSaveSummary) {
+        window.onSaveUpdated(window._initialSaveSummary);
+      }
+      document.getElementById("btn-import-save")?.addEventListener("click", () => {
+        if (window.AndroidBridge?.importSave) window.AndroidBridge.importSave();
+      });
+      document.getElementById("btn-export-save")?.addEventListener("click", () => {
+        if (window.AndroidBridge?.exportSave) window.AndroidBridge.exportSave();
+      });
+      document.getElementById("btn-backup-save")?.addEventListener("click", () => {
+        if (window.AndroidBridge?.backupSaveLocal) window.AndroidBridge.backupSaveLocal();
+      });
       if (window._initialTexPackDl) {
         window.onTexPackDownloadProgress(
           window._initialTexPackDl.progress,
@@ -1119,6 +1190,18 @@
         renderHudSchema();
         renderLanguageOptions();
         renderCheats();
+      if (window._initialSaveSummary) {
+        window.onSaveUpdated(window._initialSaveSummary);
+      }
+      document.getElementById("btn-import-save")?.addEventListener("click", () => {
+        if (window.AndroidBridge?.importSave) window.AndroidBridge.importSave();
+      });
+      document.getElementById("btn-export-save")?.addEventListener("click", () => {
+        if (window.AndroidBridge?.exportSave) window.AndroidBridge.exportSave();
+      });
+      document.getElementById("btn-backup-save")?.addEventListener("click", () => {
+        if (window.AndroidBridge?.backupSaveLocal) window.AndroidBridge.backupSaveLocal();
+      });
         showToast("Valores padrão restaurados");
       });
       document.getElementById("btn-save-global").addEventListener("click", () => {

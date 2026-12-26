@@ -68,7 +68,7 @@ struct Settings {
     int hud_opacity = 100;         // percent (15..100)
     bool hud_map = true;           // show cropped bottom-screen map on top screen
     bool hud_custom = false;       // true when any HUD element was dragged in the editor
-    int hud_pos[5][2] = {};        // normalized (0..1000) anchors: hearts, magic, rupees, dpad, map
+    int hud_pos[7][2] = {};        // normalized (0..1000) anchors: hearts, magic, rupees, dpad, map, clock, slots
     int language = 0;              // MM3D language: 0 EN, 1 PT-BR, 2 FR, 3 DE, 4 IT, 5 ES
     std::string language_pack;     // path to a translated dir or gmsg (empty: auto)
     bool widescreen = true;        // true 3D widescreen when fill_screen is enabled (16:9 / 20:9 without stretching UI)

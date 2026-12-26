@@ -294,9 +294,8 @@ static void build_romfs_index() {
             }
         }
     }
-    // MM3D language pack: when the user picked Português BR in the options menu, overlay the
-    // translated files (dialogues, UI layouts, maps, day cards, savedata guide) over the EUR RomFS.
-    if (g_settings.language == 1 && g_game.program_id == 0x0004000000125600ull) {
+    // MM3D (0004000000125600): overlay single-screen layout patches (all languages) and optional PT-BR pack.
+    if (g_game.program_id == 0x0004000000125600ull) {
         std::map<std::string, u32> entry;
         std::function<void(u32, std::string)> walk2 = [&](u32 d, std::string path) {
             for (u32 f = u32at(dm, d + 12); f != 0xFFFFFFFF; f = u32at(fm, f + 4))
@@ -329,6 +328,26 @@ static void build_romfs_index() {
             return true;
         };
 
+        // 1. Single-screen layout patches (e.g. static dungeon map keyframes)
+        {
+            std::error_code ec;
+            const fsys::path os_root(g_game.dir + "/onescreen");
+            if (fsys::is_directory(os_root, ec)) {
+                int os_count = 0;
+                for (auto it = fsys::recursive_directory_iterator(os_root, ec);
+                     it != fsys::recursive_directory_iterator(); it.increment(ec)) {
+                    if (ec || !it->is_regular_file(ec)) continue;
+                    std::string rel = fsys::relative(it->path(), os_root, ec).generic_string();
+                    if (ec || rel.empty()) continue;
+                    if (apply_host_file("/" + rel, it->path().string())) os_count++;
+                }
+                if (os_count > 0)
+                    LOG("[fs] romfs onescreen: loaded %d files from %s\n", os_count, os_root.c_str());
+            }
+        }
+
+        // 2. PT-BR language pack
+        if (g_settings.language == 1) {
         std::vector<std::string> candidates;
         if (!g_settings.language_pack.empty()) candidates.push_back(g_settings.language_pack);
         if (const char *env_dir = getenv("RECOMP_TRANSLATION_DIR"); env_dir && env_dir[0])
@@ -367,6 +386,7 @@ static void build_romfs_index() {
         }
         if (!applied) {
             LOG("[fs] romfs language: no valid PT-BR translation pack found\n");
+        }
         }
     }
     std::sort(romfs_index.begin(), romfs_index.end(), [](auto &a, auto &b) { return a.off < b.off; });

@@ -842,17 +842,29 @@ static void update_touch_layout() {
 }
 static profile::Focus auto_focus() { return g_settings.auto_focus ? profile::focus() : profile::FOCUS_NONE; }
 
-// MM3D (0004000000125600, with Project Restoration): SELECT opens the Items subscreen. Its grid with every
-// item is drawn on the bottom screen; the top one only shows the description of the item under the cursor
-// ("Deku Nut", ...). In a single-screen layout only the top screen is visible, so the menu appears to show a
-// single item instead of all of them. Show the bottom screen while that menu is open, then restore the choice.
-// game::ui::GetScreen(ScreenType::Items) lives at 0x656B10; ScreenContext (0x72F5BC) has active_screen at +8
+// MM3D (0004000000125600, with Project Restoration): ScreenContext (0x72F5BC) has active_screen at +8
 // and new_screen at +0xC (0 once the screen has finished opening).
-static bool mm3d_items_screen() {
-    if (g_game.program_id != 0x0004000000125600ull) return false;
-    const u32 items = r32(0x00656B10u);
-    if (!items || r32(0x0072F5C8u) != 0) return false;  // no menu, or it is still opening
-    return r32(0x0072F5C4u) == items;
+// game::ui::GetScreen(ScreenType) pointers live at 0x656B00..0x656B1C:
+//   0x656B00 Black, 0x656B04 Main, 0x656B08 Schedule (Notebook), 0x656B0C Quest/Gear,
+//   0x656B10 Items, 0x656B14 Map, 0x656B18 Masks, 0x656B1C Ocarina.
+enum class Mm3dScreen { NONE, MAIN, SCHEDULE, GEAR, ITEMS, MAP, MASKS, OCARINA };
+static Mm3dScreen mm3d_active_screen() {
+    if (g_game.program_id != 0x0004000000125600ull) return Mm3dScreen::NONE;
+    if (r32(0x0072F5C8u) != 0) return Mm3dScreen::NONE;  // still transitioning
+    const u32 active = r32(0x0072F5C4u);
+    if (!active) return Mm3dScreen::NONE;
+    if (active == r32(0x00656B04u)) return Mm3dScreen::MAIN;
+    if (active == r32(0x00656B08u)) return Mm3dScreen::SCHEDULE;
+    if (active == r32(0x00656B0Cu)) return Mm3dScreen::GEAR;
+    if (active == r32(0x00656B10u)) return Mm3dScreen::ITEMS;
+    if (active == r32(0x00656B14u)) return Mm3dScreen::MAP;
+    if (active == r32(0x00656B18u)) return Mm3dScreen::MASKS;
+    if (active == r32(0x00656B1Cu)) return Mm3dScreen::OCARINA;
+    return Mm3dScreen::NONE;
+}
+static bool mm3d_pause_screen(Mm3dScreen s) {
+    return s == Mm3dScreen::SCHEDULE || s == Mm3dScreen::GEAR || s == Mm3dScreen::ITEMS ||
+           s == Mm3dScreen::MAP || s == Mm3dScreen::MASKS;
 }
 
 // Detect MM3D Select File screen via its signature olive header + purple side bands on the top screen.
@@ -904,7 +916,6 @@ static int focused_screen() {
     if (f == profile::FOCUS_TOP || f == profile::FOCUS_BOTH || f == profile::FOCUS_PANEL) s = 0;
     if (f == profile::FOCUS_BOTTOM) s = 1;
     s ^= manual_flip;
-    if (mm3d_items_screen()) s = 1;  // the item grid is on the bottom screen
     return s;
 }
 
@@ -975,6 +986,36 @@ static void place_screens() {
         const float ph = placement.card ? 240 * k * 0.92f : 240 * k, pw = ph * 320 / 240;
         placement.bottom = {t.x + (t.w - pw) / 2, t.y + (t.h - ph) / 2 + (1 - e) * 14 * k, pw, ph};
         placement.panel = true;
+        placement.alpha = e;
+        return;
+    }
+    // MM3D single-screen menus: keep the top screen full size and compose the active bottom-screen menu
+    // (Items, Masks, Gear, Map, Bomber's Notebook, Ocarina) as a panel over the top screen.
+    const Mm3dScreen mm_scr = mm3d_active_screen();
+    if (!manual_flip && (mm3d_pause_screen(mm_scr) || mm_scr == Mm3dScreen::OCARINA)) {
+        panel_anim = std::clamp(panel_anim + 0.2f, 0.0f, 1.0f);
+        placement.top = fit(0);
+        placement.bottom = {};
+        placement.bottom_src = {};
+        placement.pip = -1;
+        pip_rect = pip_grip = pip_handle = {};
+        const SDL_FRect t = placement.top;
+        const float k = t.h / 240.0f;
+        const float e = 1.0f - (1.0f - panel_anim) * (1.0f - panel_anim);
+        const float slide = (1.0f - e) * 14.0f * k;
+        if (mm_scr == Mm3dScreen::MAP || mm_scr == Mm3dScreen::SCHEDULE) {
+            const float ph = 240.0f * k * 0.88f, pw = ph * (320.0f / 240.0f);
+            placement.bottom = {t.x + (t.w - pw) * 0.5f, t.y + (t.h - ph) * 0.5f + slide, pw, ph};
+        } else if (mm_scr == Mm3dScreen::OCARINA) {
+            const float ph = 240.0f * k * 0.72f, pw = ph * (320.0f / 240.0f);
+            placement.bottom = {t.x + t.w - pw - 8.0f * k, t.y + t.h - ph - 8.0f * k + slide, pw, ph};
+        } else {
+            // Items, Masks, Gear: dock on the right so the top-screen 3D model & description remain visible
+            const float ph = 240.0f * k * 0.78f, pw = ph * (320.0f / 240.0f);
+            placement.bottom = {t.x + t.w - pw - 8.0f * k, t.y + (t.h - ph) * 0.5f + slide, pw, ph};
+        }
+        placement.panel = true;
+        placement.card = true;
         placement.alpha = e;
         return;
     }
@@ -2026,12 +2067,16 @@ void frontend_run() {
                 (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && ev.gbutton.button == SDL_GAMEPAD_BUTTON_RIGHT_STICK))
                 swap_screens();
             if ((ev.type == SDL_EVENT_KEY_DOWN && ev.key.scancode == SDL_SCANCODE_E && !ev.key.repeat) ||
-                (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && ev.gbutton.button == SDL_GAMEPAD_BUTTON_LEFT_STICK))
-                if (const profile::Button *b = profile::button()) {  // the HUD button: a tap on the bottom screen
+                (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && ev.gbutton.button == SDL_GAMEPAD_BUTTON_LEFT_STICK)) {
+                if (g_game.program_id == 0x0004000000125600ull && mm3d_active_screen() == Mm3dScreen::MAIN) {
+                    g_settings.hud_map = !g_settings.hud_map;
+                    settings_save();
+                } else if (const profile::Button *b = profile::button()) {  // the HUD button: a tap on the bottom screen
                     hud_tap_x = b->tx;
                     hud_tap_y = b->ty;
                     hud_tap_until = frame_count + 6;
                 }
+            }
             if (aiming && SDL_GetWindowRelativeMouseMode(window)) {  // the captured mouse aims
                 if (ev.type == SDL_EVENT_MOUSE_MOTION) {
                     aim_mx += ev.motion.xrel;
@@ -2108,16 +2153,20 @@ void frontend_run() {
             if (g_game.program_id == 0x0004000000125600ull) {
                 // MM3D (Project Restoration): UpdatePadState maps ZR+X -> TouchscreenButton::I (slot 1)
                 // and ZR+Y -> TouchscreenButton::II (slot 2). Keep raw ZL/ZR on the Ocarina screen (L/R).
-                const u32 ocarina_screen = r32(0x00656B1Cu);
-                const u32 active_screen = r32(0x0072F5BCu + 0x08u);
-                const bool in_ocarina = ocarina_screen && active_screen == ocarina_screen;
-                if (!in_ocarina) {
+                const Mm3dScreen scr = mm3d_active_screen();
+                if (scr != Mm3dScreen::OCARINA) {
                     const bool zl = (b & BTN_ZL) != 0;
                     const bool zr = (b & BTN_ZR) != 0;
                     b &= ~(BTN_ZL | BTN_ZR);
                     if (zl) b |= BTN_ZR | BTN_X;  // Slot I (1)
                     if (zr) b |= BTN_ZR | BTN_Y;  // Slot II (2)
                 }
+                // Right-stick sideways flick switches pause tabs (L/R)
+                static int prev_tab_flick = 0;
+                const int flick = sx < -14000 ? -1 : sx > 14000 ? 1 : 0;
+                if (mm3d_pause_screen(scr) && flick != 0 && flick != prev_tab_flick)
+                    b |= (flick < 0) ? BTN_L : BTN_R;
+                prev_tab_flick = flick;
             }
             {
                 std::lock_guard<std::mutex> lk(input_m);

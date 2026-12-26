@@ -31,14 +31,20 @@ import java.lang.ref.WeakReference;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
+import java.util.Date;
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
+import java.util.zip.ZipOutputStream;
 
 public class SettingsActivity extends Activity {
     private static final int REQ_PICK_DRIVER = 2001;
     private static final int REQ_PICK_TEXPACK = 2002;
+    private static final int REQ_EXPORT_SAVE = 2003;
+    private static final int REQ_IMPORT_SAVE = 2004;
     private static final String TITLE_ID = "0004000000125600";
     private static final String TEXPACK_DOWNLOAD_URL =
         "https://github.com/WINDROID-EMU/MM3D/releases/download/v1.0/MM.3D.4K.3.0b.1080p.zip";
@@ -67,12 +73,16 @@ public class SettingsActivity extends Activity {
         }
     }
 
-    private File settingsFile() {
+    private File saveGameDir() {
         File sdMm3d = new File(android.os.Environment.getExternalStorageDirectory(), "MM3D");
         File base = (sdMm3d.isDirectory() || sdMm3d.mkdirs()) && sdMm3d.canWrite() ? sdMm3d : getFilesDir();
         File dir = new File(base, TITLE_ID);
         if (!dir.exists()) dir.mkdirs();
-        return new File(dir, "settings.ini");
+        return dir;
+    }
+
+    private File settingsFile() {
+        return new File(saveGameDir(), "settings.ini");
     }
 
     private File texturesDir() {
@@ -267,6 +277,7 @@ public class SettingsActivity extends Activity {
                 dl.put("progress", texPackProgress);
                 dl.put("status", texPackStatus == null ? "" : texPackStatus);
                 root.put("texPackDownload", dl);
+                root.put("saveInfo", buildSaveInfo());
                 return root.toString();
             } catch (Exception e) {
                 return "{}";
@@ -429,6 +440,43 @@ public class SettingsActivity extends Activity {
             MainActivity.requestTouchEditor = true;
             runOnUiThread(SettingsActivity.this::finish);
             return true;
+        }
+
+        @JavascriptInterface
+        public void exportSave() {
+            runOnUiThread(() -> {
+                String ts = new SimpleDateFormat("yyyy-MM-dd_HHmm", Locale.US).format(new Date());
+                Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                i.addCategory(Intent.CATEGORY_OPENABLE);
+                i.setType("application/zip");
+                i.putExtra(Intent.EXTRA_TITLE, "mm3d_save_" + ts + ".zip");
+                startActivityForResult(i, REQ_EXPORT_SAVE);
+            });
+        }
+
+        @JavascriptInterface
+        public void importSave() {
+            runOnUiThread(() -> {
+                Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                i.addCategory(Intent.CATEGORY_OPENABLE);
+                i.setType("*/*");
+                startActivityForResult(i, REQ_IMPORT_SAVE);
+            });
+        }
+
+        @JavascriptInterface
+        public boolean backupSaveLocal() {
+            boolean ok = createLocalBackup("");
+            runOnUiThread(() -> {
+                if (webView != null) {
+                    String safe = buildSaveSummary().replace("'", "");
+                    webView.evaluateJavascript("window.onSaveUpdated && window.onSaveUpdated('" + safe + "');", null);
+                }
+                Toast.makeText(SettingsActivity.this,
+                    ok ? "Backup salvo em /sdcard/MM3D/" + TITLE_ID + "/backups/" : "Nenhum save encontrado",
+                    Toast.LENGTH_SHORT).show();
+            });
+            return ok;
         }
 
         @JavascriptInterface
@@ -666,10 +714,209 @@ public class SettingsActivity extends Activity {
         return "driver.so";
     }
 
+    private static long folderSize(File dir) {
+        if (dir == null || !dir.exists()) return 0;
+        if (dir.isFile()) return dir.length();
+        long sum = 0;
+        File[] children = dir.listFiles();
+        if (children != null) {
+            for (File c : children) sum += folderSize(c);
+        }
+        return sum;
+    }
+
+    private static long newestMtime(File dir) {
+        if (dir == null || !dir.exists()) return 0;
+        if (dir.isFile()) return dir.lastModified();
+        long m = 0;
+        File[] children = dir.listFiles();
+        if (children != null) {
+            for (File c : children) m = Math.max(m, newestMtime(c));
+        }
+        return m;
+    }
+
+    private static void copyRecursive(File src, File dst) throws Exception {
+        if (!src.exists()) return;
+        if (src.isDirectory()) {
+            if (!dst.exists()) dst.mkdirs();
+            File[] files = src.listFiles();
+            if (files != null) {
+                for (File f : files) copyRecursive(f, new File(dst, f.getName()));
+            }
+        } else {
+            File p = dst.getParentFile();
+            if (p != null && !p.exists()) p.mkdirs();
+            try (InputStream in = new FileInputStream(src); OutputStream out = new FileOutputStream(dst)) {
+                byte[] buf = new byte[32 * 1024];
+                int n;
+                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            }
+        }
+    }
+
+    private static void deleteRecursive(File f) {
+        if (f == null || !f.exists()) return;
+        if (f.isDirectory()) {
+            File[] files = f.listFiles();
+            if (files != null) {
+                for (File c : files) deleteRecursive(c);
+            }
+        }
+        f.delete();
+    }
+
+    private static void zipDir(File root, String prefix, ZipOutputStream zos) throws Exception {
+        if (!root.exists()) return;
+        if (root.isFile()) {
+            zos.putNextEntry(new ZipEntry(prefix));
+            try (InputStream in = new FileInputStream(root)) {
+                byte[] buf = new byte[32 * 1024];
+                int n;
+                while ((n = in.read(buf)) > 0) zos.write(buf, 0, n);
+            }
+            zos.closeEntry();
+            return;
+        }
+        File[] files = root.listFiles();
+        if (files != null) {
+            for (File f : files) {
+                String entry = prefix.isEmpty() ? f.getName() : prefix + "/" + f.getName();
+                zipDir(f, entry, zos);
+            }
+        }
+    }
+
+    private String buildSaveSummary() {
+        File dir = saveGameDir();
+        long bytes = folderSize(new File(dir, "savedata")) + folderSize(new File(dir, "extdata"));
+        if (bytes == 0) return "Nenhum save encontrado ainda";
+        long newest = Math.max(newestMtime(new File(dir, "savedata")), newestMtime(new File(dir, "extdata")));
+        String when = newest > 0 ? new SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()).format(new Date(newest)) : "";
+        long kb = (bytes + 1023) / 1024;
+        return kb + " KB" + (when.isEmpty() ? "" : " · " + when);
+    }
+
+    private JSONObject buildSaveInfo() {
+        JSONObject o = new JSONObject();
+        try {
+            File dir = saveGameDir();
+            long bytes = folderSize(new File(dir, "savedata")) + folderSize(new File(dir, "extdata"));
+            o.put("exists", bytes > 0);
+            o.put("summary", buildSaveSummary());
+        } catch (Exception ignored) {}
+        return o;
+    }
+
+    private boolean createLocalBackup(String suffix) {
+        File dir = saveGameDir();
+        File savedata = new File(dir, "savedata");
+        File extdata = new File(dir, "extdata");
+        if (folderSize(savedata) == 0 && !extdata.exists()) return false;
+        String ts = new SimpleDateFormat("yyyy-MM-dd HH.mm.ss", Locale.US).format(new Date());
+        File dst = new File(new File(dir, "backups"), ts + suffix);
+        try {
+            if (savedata.exists()) copyRecursive(savedata, new File(dst, "savedata"));
+            if (extdata.exists()) copyRecursive(extdata, new File(dst, "extdata"));
+            File fmt = new File(dir, "savedata.format");
+            if (fmt.isFile()) copyRecursive(fmt, new File(dst, "savedata.format"));
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
+        if (requestCode == REQ_EXPORT_SAVE) {
+            final Uri uri = data.getData();
+            final File dir = saveGameDir();
+            new Thread(() -> {
+                File savedata = new File(dir, "savedata");
+                File extdata = new File(dir, "extdata");
+                if (folderSize(savedata) == 0 && !extdata.exists()) {
+                    runOnUiThread(() -> Toast.makeText(this, "Nenhum save para exportar", Toast.LENGTH_LONG).show());
+                    return;
+                }
+                try (OutputStream os = getContentResolver().openOutputStream(uri);
+                     ZipOutputStream zos = new ZipOutputStream(os)) {
+                    if (savedata.exists()) zipDir(savedata, "savedata", zos);
+                    if (extdata.exists()) zipDir(extdata, "extdata", zos);
+                    File fmt = new File(dir, "savedata.format");
+                    if (fmt.isFile()) zipDir(fmt, "savedata.format", zos);
+                    runOnUiThread(() -> Toast.makeText(this, "Save exportado com sucesso!", Toast.LENGTH_LONG).show());
+                } catch (Exception ex) {
+                    runOnUiThread(() -> Toast.makeText(this, "Erro ao exportar save", Toast.LENGTH_LONG).show());
+                }
+            }).start();
+            return;
+        }
+        if (requestCode == REQ_IMPORT_SAVE) {
+            final Uri uri = data.getData();
+            final String name = queryName(uri);
+            final File dir = saveGameDir();
+            new Thread(() -> {
+                createLocalBackup(" before import");
+                try {
+                    if (name.toLowerCase(Locale.US).endsWith(".zip")) {
+                        int count = 0;
+                        try (InputStream in = getContentResolver().openInputStream(uri);
+                             ZipInputStream zis = new ZipInputStream(in)) {
+                            File savedata = new File(dir, "savedata");
+                            File extdata = new File(dir, "extdata");
+                            deleteRecursive(savedata);
+                            deleteRecursive(extdata);
+                            ZipEntry e;
+                            byte[] buf = new byte[32 * 1024];
+                            while ((e = zis.getNextEntry()) != null) {
+                                if (e.isDirectory()) continue;
+                                String entryName = e.getName().replace('\\', '/');
+                                if (entryName.contains("..")) continue;
+                                if (!entryName.startsWith("savedata/") && !entryName.startsWith("extdata/")
+                                    && !entryName.equals("savedata.format")) continue;
+                                File outFile = new File(dir, entryName);
+                                File parent = outFile.getParentFile();
+                                if (parent != null && !parent.exists()) parent.mkdirs();
+                                try (OutputStream out = new FileOutputStream(outFile)) {
+                                    int n;
+                                    while ((n = zis.read(buf)) > 0) out.write(buf, 0, n);
+                                }
+                                count++;
+                            }
+                        }
+                        if (count == 0) {
+                            runOnUiThread(() -> Toast.makeText(this, "Nenhum save válido encontrado no .zip", Toast.LENGTH_LONG).show());
+                            return;
+                        }
+                    } else if (name.toLowerCase(Locale.US).endsWith(".bin")) {
+                        File savedata = new File(dir, "savedata");
+                        if (!savedata.exists()) savedata.mkdirs();
+                        File outFile = new File(savedata, "save0.bin");
+                        try (InputStream in = getContentResolver().openInputStream(uri);
+                             OutputStream out = new FileOutputStream(outFile)) {
+                            byte[] buf = new byte[32 * 1024];
+                            int n;
+                            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                        }
+                    } else {
+                        runOnUiThread(() -> Toast.makeText(this, "Selecione um arquivo .zip ou save0.bin", Toast.LENGTH_LONG).show());
+                        return;
+                    }
+                    final String safe = buildSaveSummary().replace("'", "");
+                    runOnUiThread(() -> {
+                        if (webView != null) {
+                            webView.evaluateJavascript("window.onSaveUpdated && window.onSaveUpdated('" + safe + "');", null);
+                        }
+                        Toast.makeText(this, "Save carregado! Reinicie o jogo para aplicar.", Toast.LENGTH_LONG).show();
+                    });
+                } catch (Exception ex) {
+                    runOnUiThread(() -> Toast.makeText(this, "Erro ao importar save", Toast.LENGTH_LONG).show());
+                }
+            }).start();
+            return;
+        }
         if (requestCode == REQ_PICK_TEXPACK) {
             final Uri uri = data.getData();
             final String name = queryName(uri);

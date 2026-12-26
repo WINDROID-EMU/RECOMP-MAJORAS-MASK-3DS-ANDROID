@@ -571,11 +571,80 @@ void draw_mm3d_dpad_hud(SDL_Renderer *r, float cx, float cy, float k, float px, 
 }
 
 bool hud_edit_mode;
-int hud_drag_id = -1;     // 0 hearts, 1 magic, 2 rupees, 3 dpad, 4 map, 100 size slider, 101 opacity slider
+int hud_drag_id = -1;     // 0 hearts, 1 magic, 2 rupees, 3 dpad, 4 map, 5 clock, 6 slots, 100 size slider, 101 opacity slider
 SDL_FingerID hud_drag_finger = 0;
 float hud_drag_ox, hud_drag_oy;
-SDL_FRect hud_elem_r[5];  // last drawn bounding boxes in render units
+SDL_FRect hud_elem_r[7];  // last drawn bounding boxes in render units
 SDL_FRect hud_size_bar, hud_op_bar, hud_reset_btn, hud_done_btn;  // editor controls in render units
+
+const char *mm3d_item_label(u8 id) {
+    switch (id) {
+    case 0x00: case 0x05: return "Ocar";
+    case 0x01: return "Bow";
+    case 0x02: case 0x4a: return "Fire";
+    case 0x03: case 0x4b: return "Ice";
+    case 0x04: case 0x4c: return "Lght";
+    case 0x06: return "Bomb";
+    case 0x07: return "BChu";
+    case 0x08: return "Stck";
+    case 0x09: return "Nut";
+    case 0x0a: return "Bean";
+    case 0x0c: return "Keg";
+    case 0x0d: return "Pic";
+    case 0x0e: return "Lens";
+    case 0x0f: return "Hook";
+    case 0x10: return "GFSw";
+    case 0x12: return "Btl";
+    case 0x13: return "RedP";
+    case 0x14: return "GrnP";
+    case 0x15: return "BluP";
+    case 0x16: return "Fary";
+    case 0x17: return "Prnc";
+    case 0x18: case 0x19: return "Milk";
+    case 0x1a: return "Fish";
+    case 0x1b: return "Bug";
+    case 0x1c: return "BluF";
+    case 0x1d: case 0x1e: return "Poe";
+    case 0x1f: case 0x20: return "Wtr";
+    case 0x21: return "Egg";
+    case 0x22: return "Dust";
+    case 0x23: return "Shrm";
+    case 0x24: return "SeaH";
+    case 0x25: return "Chau";
+    case 0x26: case 0x27: return "MMlk";
+    case 0x28: return "Tear";
+    case 0x29: case 0x2a: case 0x2b: case 0x2c: return "Deed";
+    case 0x2d: return "Key";
+    case 0x2e: case 0x2f: return "Ltr";
+    case 0x30: return "Pend";
+    case 0x32: return "Deku";
+    case 0x33: return "Gorn";
+    case 0x34: return "Zora";
+    case 0x35: return "FDty";
+    case 0x36: return "Trth";
+    case 0x37: return "Kafe";
+    case 0x38: return "AllN";
+    case 0x39: return "Bnny";
+    case 0x3a: return "Keat";
+    case 0x3b: return "Garo";
+    case 0x3c: return "Roma";
+    case 0x3d: return "Trup";
+    case 0x3e: return "Post";
+    case 0x3f: return "Cpl";
+    case 0x40: return "GFry";
+    case 0x41: return "Gibd";
+    case 0x42: return "DonG";
+    case 0x43: return "Kamr";
+    case 0x44: return "Capt";
+    case 0x45: return "Stne";
+    case 0x46: return "Brmn";
+    case 0x47: return "Blst";
+    case 0x48: return "Scnt";
+    case 0x49: return "Gnt";
+    case 0xff: case 0xfe: return "---";
+    default: return "Item";
+    }
+}
 
 // MM3D transparent map layer extracted from bottom-screen pixels (320x240 reference)
 constexpr int kMapSrcX = 56, kMapSrcY = 44, kMapSrcW = 208, kMapSrcH = 156;
@@ -609,8 +678,10 @@ inline bool is_mm3d_map_pixel(u32 r, u32 g, u32 b) {
 
 void draw_mm3d_hud(SDL_Renderer *r, const SDL_FRect &top, SDL_Texture *bottom) {
     const bool ed = hud_edit_mode;
-    u16 health_max = 48, health_cur = 48, rupees = 0;
+    u16 health_max = 48, health_cur = 48, rupees = 0, game_time = 0x4000;
+    s32 game_day = 1, extra_time_speed = 0;
     u8 magic_type = 1, magic_cur = 48;
+    u8 eq_x = 0xff, eq_y = 0xff, eq_i = 0xff, eq_ii = 0xff;
     bool has_ocarina = true, has_deku = true, has_goron = true, has_zora = true;
     if (!ed) {
         // Only draw once the game has started and the main HUD screen is active on the bottom screen.
@@ -621,6 +692,11 @@ void draw_mm3d_hud(SDL_Renderer *r, const SDL_FRect &top, SDL_Texture *bottom) {
         const u32 new_screen = r32(0x0072F5BCu + 0x0Cu);
         if (!main_screen || active_screen != main_screen || new_screen != 0) return;
 
+        // SaveData starts at CommonData (0x7751D8)
+        extra_time_speed = (s32)r32(0x007751D8u + 0x08u);
+        game_day = (s32)r32(0x007751D8u + 0x0Cu);
+        game_time = r16(0x007751D8u + 0x18u);
+
         // CommonData (0x7751D8): save.player starts at +0x120 (verified against save0.bin: "Link" at +0x128)
         constexpr u32 kPlayer = 0x007751D8u + 0x0120u;
         health_max = r16(kPlayer + 0x1Au);
@@ -630,6 +706,13 @@ void draw_mm3d_hud(SDL_Renderer *r, const SDL_FRect &top, SDL_Texture *bottom) {
         rupees = r16(kPlayer + 0x20u);
 
         if (health_max < 48 || health_max > 320 || (health_max & 15) != 0 || health_cur > health_max) return;
+
+        // EquipmentData starts at CommonData + 0x152 (+0x15..+0x18: Y, X, I, II)
+        constexpr u32 kEquip = 0x007751D8u + 0x0152u;
+        eq_y = r8(kEquip + 0x15u);
+        eq_x = r8(kEquip + 0x16u);
+        eq_i = r8(kEquip + 0x17u);
+        eq_ii = r8(kEquip + 0x18u);
 
         // InventoryData starts after player (0x32) + equipment (0x2A) at CommonData + 0x17C
         constexpr u32 kItems = 0x007751D8u + 0x017Cu;
@@ -781,9 +864,79 @@ void draw_mm3d_hud(SDL_Renderer *r, const SDL_FRect &top, SDL_Texture *bottom) {
         hud_elem_r[4] = dst;
     }
 
+    // 5: 3-Day Clock (Day + Sun/Moon + HH:MM + Inverted Song of Time indicator)
+    {
+        const float cw = 64.0f * k, ch = 14.0f * k;
+        const SDL_FPoint cp = anchor(5, top.x + (top.w - cw) * 0.5f, top.y + top.h - ch - 6.0f * bk);
+        const SDL_FRect cr{cp.x, cp.y, cw, ch};
+        SDL_SetRenderDrawColorFloat(r, 0.06f, 0.06f, 0.09f, 0.72f * ho);
+        SDL_RenderFillRect(r, &cr);
+        SDL_SetRenderDrawColorFloat(r, 0.75f, 0.72f, 0.55f, 0.75f * ho);
+        SDL_RenderRect(r, &cr);
+
+        const u32 mins = ((u32)game_time * 1440u) >> 16;
+        const int hh = (int)(mins / 60u), mm = (int)(mins % 60u);
+        const bool is_day = hh >= 6 && hh < 18;
+        const int d_num = std::clamp((int)game_day, 1, 3);
+        const SDL_FRect dot{cp.x + 3.5f * k, cp.y + (ch - 5.0f * k) * 0.5f, 5.0f * k, 5.0f * k};
+        if (is_day) SDL_SetRenderDrawColorFloat(r, 0.98f, 0.80f, 0.20f, 0.95f * ho);
+        else SDL_SetRenderDrawColorFloat(r, 0.45f, 0.68f, 0.98f, 0.95f * ho);
+        SDL_RenderFillRect(r, &dot);
+
+        char clk[32];
+        snprintf(clk, sizeof clk, "%sD%d %02d:%02d", extra_time_speed < 0 ? "<<" : "", d_num, hh, mm);
+        const Tex &ct = text(r, clk, 7.6f, px);
+        if (ct.t) {
+            const Uint8 ch_col = (Uint8)std::lround(255.0f * ho);
+            SDL_SetTextureColorMod(ct.t, extra_time_speed < 0 ? (Uint8)std::lround(140.0f * ho) : ch_col, ch_col, ch_col);
+            SDL_SetTextureAlphaModFloat(ct.t, ho);
+            const SDL_FRect td{cp.x + 11.0f * k, cp.y + (ch - ct.h * k) * 0.5f, ct.w * k, ct.h * k};
+            SDL_RenderTexture(r, ct.t, nullptr, &td);
+            SDL_SetTextureColorMod(ct.t, 255, 255, 255);
+            SDL_SetTextureAlphaModFloat(ct.t, 1.0f);
+        }
+        hud_elem_r[5] = cr;
+    }
+
+    // 6: Equipped Action/Item Slots (X, Y, I/ZL, II/ZR)
+    {
+        const float sw = 28.0f * k, sh = 12.0f * k, gap = 2.0f * k;
+        const float total_w = sw * 2.0f + gap, total_h = sh * 2.0f + gap;
+        const SDL_FPoint sp = anchor(6, top.x + top.w - total_w - 66.0f * bk, top.y + 8.0f * bk);
+        const struct { const char *btn; u8 item; float dx, dy; float r, g, b; } slots[4] = {
+            {"X",  eq_x,  0.0f,       0.0f,      0.22f, 0.56f, 0.88f},
+            {"Y",  eq_y,  sw + gap,   0.0f,      0.20f, 0.72f, 0.42f},
+            {"I",  eq_i,  0.0f,       sh + gap,  0.82f, 0.58f, 0.18f},
+            {"II", eq_ii, sw + gap,   sh + gap,  0.76f, 0.34f, 0.34f},
+        };
+        for (const auto &sl : slots) {
+            const bool used = sl.item != 0xff && sl.item != 0xfe;
+            const float a = (used ? 0.85f : 0.38f) * ho;
+            const SDL_FRect br{sp.x + sl.dx, sp.y + sl.dy, sw, sh};
+            SDL_SetRenderDrawColorFloat(r, 0.06f, 0.06f, 0.09f, a);
+            SDL_RenderFillRect(r, &br);
+            SDL_SetRenderDrawColorFloat(r, sl.r, sl.g, sl.b, a);
+            SDL_RenderRect(r, &br);
+            char lbl[24];
+            snprintf(lbl, sizeof lbl, "%s:%s", sl.btn, mm3d_item_label(sl.item));
+            const Tex &lt = text(r, lbl, 6.0f, px);
+            if (lt.t) {
+                const Uint8 ch_col = (Uint8)std::lround(255.0f * (used ? ho : 0.45f * ho));
+                SDL_SetTextureColorMod(lt.t, ch_col, ch_col, ch_col);
+                SDL_SetTextureAlphaModFloat(lt.t, used ? ho : 0.45f * ho);
+                const float tw = std::min(lt.w * k, sw - 2.0f * k);
+                const SDL_FRect td{br.x + (sw - tw) * 0.5f, br.y + (sh - lt.h * k) * 0.5f, tw, lt.h * k};
+                SDL_RenderTexture(r, lt.t, nullptr, &td);
+                SDL_SetTextureColorMod(lt.t, 255, 255, 255);
+                SDL_SetTextureAlphaModFloat(lt.t, 1.0f);
+            }
+        }
+        hud_elem_r[6] = {sp.x, sp.y, total_w, total_h};
+    }
+
     if (ed) {
         const SDL_FColor hl{1.0f, 0.84f, 0.0f, 0.90f}, hf{1.0f, 0.84f, 0.0f, 0.14f};
-        for (int i = 0; i < 5; i++) {
+        for (int i = 0; i < 7; i++) {
             const SDL_FRect &er = hud_elem_r[i];
             if (er.w <= 0) continue;
             const SDL_FRect pad_r{er.x - 2.0f * bk, er.y - 2.0f * bk, er.w + 4.0f * bk, er.h + 4.0f * bk};
@@ -907,7 +1060,7 @@ bool handle_event(const SDL_Event &ev, const SDL_FRect &top, SDL_Window *win, SD
         SDL_FRect ob{hud_op_bar.x - 5.0f * bk, hud_op_bar.y - 6.0f * bk, hud_op_bar.w + 10.0f * bk, hud_op_bar.h + 12.0f * bk};
         if (in(sb)) { hud_drag_id = 100; hud_drag_finger = id; apply_slider(100, lx); return true; }
         if (in(ob)) { hud_drag_id = 101; hud_drag_finger = id; apply_slider(101, lx); return true; }
-        for (int i = 4; i >= 0; i--) {
+        for (int i = 6; i >= 0; i--) {
             if (in(hud_elem_r[i])) {
                 hud_drag_id = i;
                 hud_drag_finger = id;
