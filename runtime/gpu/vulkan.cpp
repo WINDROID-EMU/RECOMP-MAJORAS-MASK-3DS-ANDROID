@@ -70,6 +70,19 @@ bool turnip_load_vulkan(const char *driver_dir, const char *driver_lib_name, con
 #include "gpu/vsblob.h"
 #include "loader.h"
 
+#include <atomic>
+#ifdef __ANDROID__
+#include <jni.h>
+#endif
+
+// Porcentagem do pre-aquecimento (-1 = ainda nao comecou), lida pela tela de carregamento do Android.
+static std::atomic<int> g_prewarm_pct{-1};
+#ifdef __ANDROID__
+extern "C" JNIEXPORT jint JNICALL Java_org_recomp3ds_mm3d_MainActivity_nativePrewarmProgress(JNIEnv *, jclass) {
+    return g_prewarm_pct.load();
+}
+#endif
+
 extern std::string g_save_base;
 
 namespace gpu {
@@ -1645,7 +1658,8 @@ void pipe_worker() {
 void start_workers() {  // (pipe_mtx held)
     if (pipe_workers) return;
 #ifdef __ANDROID__
-    pipe_workers = 2;  // shader compilation competes with the game for the big cores
+    // Com pre-aquecimento o jogo ainda nao roda, entao 4 threads; sem ele, 2 para nao disputar os nucleos grandes.
+    pipe_workers = getenv("GPU_WAIT_PRECOMPILE") ? 4 : 2;
 #else
     pipe_workers = (int)std::clamp(std::thread::hardware_concurrency() / 2, 2u, 6u);
 #endif
@@ -1811,14 +1825,36 @@ void pipelines_init() {
             n_vs = vk_cache.size();
         }
         LOG("gpu vulkan: pre-warming %zu pipelines and %zu vertex programs before start...\n", n_pipes, n_vs);
-        {
-            std::unique_lock<std::mutex> vlk(vs_queue_mtx);
-            vs_queue_cv.wait(vlk, [] { return vs_queue.empty() && !vs_inflight; });
+        // Espera as duas filas, registrando o progresso e salvando o cache a cada 10 s (se o app for fechado no
+        // meio, a proxima abertura continua de onde parou). Limite de 5 min caso o driver trave numa compilacao.
+        const size_t total = n_pipes + n_vs;
+        g_prewarm_pct = 0;
+        for (double last = now_ms();;) {
+            size_t left = 0;
+            {
+                std::lock_guard<std::mutex> vlk(vs_queue_mtx);
+                left += vs_queue.size() + vs_inflight;
+            }
+            {
+                std::lock_guard<std::mutex> plk(pipe_mtx);
+                left += pipe_queue.size() + pipe_inflight;
+            }
+            if (!left) break;
+            // 99 no maximo aqui: 100 so depois de salvar o cache.
+            if (total && left <= total) g_prewarm_pct = (int)std::min<size_t>(99, (total - left) * 100 / total);
+            if (now_ms() - t0 > 300000.0) {
+                LOG("gpu vulkan: pre-warm timeout, %zu left in the background\n", left);
+                break;
+            }
+            if (now_ms() - last > 10000.0) {
+                last = now_ms();
+                LOG("gpu vulkan: pre-warm: %zu left\n", left);
+                save_pipeline_cache();
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
         }
-        {
-            std::unique_lock<std::mutex> plk(pipe_mtx);
-            pipe_cv.wait(plk, [] { return pipe_queue.empty() && !pipe_inflight; });
-        }
+        save_pipeline_cache();
+        g_prewarm_pct = 100;
         LOG("gpu vulkan: pre-warm complete (%zu pipelines, %zu vertex programs) in %.1f ms\n", n_pipes, n_vs,
             now_ms() - t0);
         return;

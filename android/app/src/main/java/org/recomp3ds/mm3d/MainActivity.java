@@ -19,6 +19,62 @@ public class MainActivity extends SDLActivity {
 
     private static native void nativeReloadSettings();
     private static native void nativeOpenTouchEditor();
+    private static native int nativePrewarmProgress();
+
+    // Tela de carregamento: banner do jogo + SeekBar, por cima da superficie do SDL enquanto os shaders compilam.
+    private void showShaderOverlay() {
+        final float dp = getResources().getDisplayMetrics().density;
+        final android.widget.FrameLayout overlay = new android.widget.FrameLayout(this);
+        overlay.setBackgroundColor(0xFF8B3DC4);
+        overlay.setClickable(true); // bloqueia os toques nos controles do jogo
+
+        android.widget.ImageView banner = new android.widget.ImageView(this);
+        banner.setImageResource(R.drawable.mm3d_banner);
+        banner.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
+        overlay.addView(banner, new android.widget.FrameLayout.LayoutParams(-1, -1));
+
+        android.widget.LinearLayout box = new android.widget.LinearLayout(this);
+        box.setOrientation(android.widget.LinearLayout.VERTICAL);
+        final android.widget.TextView label = new android.widget.TextView(this);
+        label.setTextColor(0xFFFFFFFF);
+        label.setGravity(android.view.Gravity.CENTER);
+        label.setText("Preparando shaders...");
+        final android.widget.SeekBar bar = new android.widget.SeekBar(this);
+        bar.setMax(100);
+        bar.setOnTouchListener((v, e) -> true); // apenas indicador
+        bar.getThumb().mutate().setAlpha(0);
+        bar.setProgressTintList(android.content.res.ColorStateList.valueOf(0xFFFFFFFF));
+        bar.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(0x80FFFFFF));
+        box.addView(label);
+        box.addView(bar, new android.widget.LinearLayout.LayoutParams(-1, (int) (24 * dp)));
+        android.widget.FrameLayout.LayoutParams lp =
+            new android.widget.FrameLayout.LayoutParams(-1, -2, android.view.Gravity.BOTTOM);
+        lp.setMargins((int) (64 * dp), 0, (int) (64 * dp), (int) (32 * dp));
+        overlay.addView(box, lp);
+        addContentView(overlay, new android.view.ViewGroup.LayoutParams(-1, -1));
+
+        final long start = android.os.SystemClock.elapsedRealtime();
+        overlay.post(new Runnable() {
+            @Override
+            public void run() {
+                int pct = -1;
+                try {
+                    pct = nativePrewarmProgress();
+                } catch (UnsatisfiedLinkError ignored) {
+                }
+                // Some ao terminar, ou apos 30 s se o pre-aquecimento nunca comecar (ex.: erro na inicializacao).
+                if (pct >= 100 || (pct < 0 && android.os.SystemClock.elapsedRealtime() - start > 30000)) {
+                    ((android.view.ViewGroup) overlay.getParent()).removeView(overlay);
+                    return;
+                }
+                if (pct >= 0) {
+                    bar.setProgress(pct);
+                    label.setText("Compilando shaders... " + pct + "%");
+                }
+                overlay.postDelayed(this, 100);
+            }
+        });
+    }
 
     public void openSettings() {
         pendingSettingsReload = true;
@@ -42,6 +98,8 @@ public class MainActivity extends SDLActivity {
             String nativeLibDir = getApplicationInfo().nativeLibraryDir;
             if (!nativeLibDir.endsWith("/")) nativeLibDir += "/";
             Os.setenv("RECOMP_NATIVE_LIB_DIR", nativeLibDir, true);
+            // Compila os shaders ja conhecidos antes de o jogo comecar (ver pipelines_init em vulkan.cpp).
+            Os.setenv("GPU_WAIT_PRECOMPILE", "1", true);
 
             File internalDrivers = new File(getFilesDir(), "drivers");
             if (!internalDrivers.exists()) internalDrivers.mkdirs();
@@ -187,6 +245,7 @@ public class MainActivity extends SDLActivity {
         // prepareTurnipEnv precisa rodar DEPOIS de super.onCreate() para que
         // getSharedPreferences, getFilesDir, getExternalFilesDir funcionem corretamente.
         prepareTurnipEnv();
+        showShaderOverlay();
         setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
         applyImmersiveFullscreen();
     }
