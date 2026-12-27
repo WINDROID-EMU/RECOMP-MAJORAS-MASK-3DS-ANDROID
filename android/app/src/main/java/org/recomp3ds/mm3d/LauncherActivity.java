@@ -482,11 +482,34 @@ public class LauncherActivity extends Activity {
         if (hasFocus) applyImmersiveFullscreen();
     }
 
+    // ROM do MM3D (EUR): título interno "Joker" e program ID 0004000000125600 no exheader (offset 0x200).
+    private static final long MM3D_TITLE_ID = 0x0004000000125600L;
+    private static final long MIN_CODE_SIZE = 1024L * 1024L;         // code.bin real: ~5.9 MB (patched: ~7.8 MB)
+    private static final long MIN_ROMFS_SIZE = 64L * 1024L * 1024L;  // romfs.bin real: ~664 MB
+
+    // Valida os dados do jogo: a ROM só é aceita se exheader.bin for do MM3D (título "Joker" + program ID),
+    // code.bin tiver tamanho válido e romfs.bin existir. Se a pasta já tem esses arquivos, o app usa os
+    // dados existentes e não baixa de novo.
     private static boolean hasValidGameFiles(File dir) {
-        if (dir == null) return false;
+        if (dir == null || !dir.isDirectory()) return false;
         File exh = new File(dir, "exheader.bin");
         File code = new File(dir, "code.bin");
-        return exh.isFile() && exh.canRead() && code.isFile() && code.canRead();
+        File romfs = new File(dir, "romfs.bin");
+        if (!exh.isFile() || !code.isFile() || !romfs.isFile()) return false;
+        if (exh.length() < 0x400 || code.length() < MIN_CODE_SIZE || romfs.length() < MIN_ROMFS_SIZE) return false;
+        byte[] hdr = new byte[0x208];
+        try (FileInputStream in = new FileInputStream(exh)) {
+            int off = 0, n;
+            while (off < hdr.length && (n = in.read(hdr, off, hdr.length - off)) > 0) off += n;
+            if (off < hdr.length) return false;
+        } catch (Exception e) {
+            Log.w(TAG, "Falha ao ler exheader.bin em " + dir, e);
+            return false;
+        }
+        if (hdr[0] != 'J' || hdr[1] != 'o' || hdr[2] != 'k' || hdr[3] != 'e' || hdr[4] != 'r') return false;
+        long titleId = 0;
+        for (int i = 0; i < 8; i++) titleId |= ((long) (hdr[0x200 + i] & 0xFF)) << (8 * i);
+        return titleId == MM3D_TITLE_ID;
     }
 
     private File sdcardMm3dDir() {
@@ -494,7 +517,7 @@ public class LauncherActivity extends Activity {
     }
 
     private boolean hasGameData() {
-        return hasValidGameFiles(appGameDir()) || hasValidGameFiles(sdcardMm3dDir());
+        return hasValidGameFiles(sdcardMm3dDir()) || hasValidGameFiles(appGameDir());
     }
 
     private boolean hasAllFilesPermission() {
@@ -511,10 +534,12 @@ public class LauncherActivity extends Activity {
     }
 
     private File gameDir() {
-        File appDir = appGameDir();
-        if (hasValidGameFiles(appDir)) return appDir;
+        // A pasta MM3D na raiz da memória interna tem prioridade: se já contém uma ROM válida,
+        // o jogo usa esses dados existentes e não baixa de novo.
         File sdDir = sdcardMm3dDir();
         if (hasValidGameFiles(sdDir)) return sdDir;
+        File appDir = appGameDir();
+        if (hasValidGameFiles(appDir)) return appDir;
         return appDir;
     }
 
@@ -920,6 +945,9 @@ public class LauncherActivity extends Activity {
             if (foundRoot == null) {
                 throw new Exception("exheader.bin e code.bin não encontrados no arquivo extraído");
             }
+            if (!hasValidGameFiles(foundRoot)) {
+                throw new Exception("Arquivo não contém uma ROM válida do MM3D (exheader.bin, code.bin e romfs.bin)");
+            }
 
             setProgressUi(true, true, 100, "Instalando pasta do jogo...");
             File dst = gameDir();
@@ -941,7 +969,8 @@ public class LauncherActivity extends Activity {
     private void refreshStatus() {
         File g = gameDir();
         boolean hasGame = hasGameData();
-        statusGame.setText("ROM: " + (hasGame ? "OK (data/mm3d)" : "Não encontrada"));
+        String gameSrc = g.equals(sdcardMm3dDir()) ? "/sdcard/MM3D" : "app/game";
+        statusGame.setText("ROM: " + (hasGame ? "válida (" + gameSrc + ")" : "Não encontrada"));
         if (tapPrompt != null && !isBusy) {
             tapPrompt.setText(hasGame ? "TOQUE NA TELA" : "TOQUE EM ↓ PARA CONFIGURAR");
             if (tapPrompt.getAnimation() == null) {

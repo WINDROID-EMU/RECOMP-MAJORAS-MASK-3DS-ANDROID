@@ -590,6 +590,13 @@
           Configurações salvas diretamente em <code>settings.ini</code> do MM3D Recomp
         </div>
 
+        <div class="controls-toolbar">
+          <div style="display:flex; align-items:center; gap:10px;">
+            <button id="btn-toggle-edit-hud" type="button" class="pc-btn pc-btn-accent">Editar HUD na Tela</button>
+            <span style="font-size:11px; color:var(--text-secondary); letter-spacing:0.06em; text-transform:uppercase;">Em jogo</span>
+          </div>
+        </div>
+
         <div id="hud-dynamic-options" class="option-list"></div>
       </section>
 
@@ -1017,6 +1024,18 @@
       });
     }
 
+    function initHudEvents() {
+      document.getElementById("btn-toggle-edit-hud").addEventListener("click", () => {
+        if (window.AndroidBridge?.saveSettings) {
+          window.AndroidBridge.saveSettings(JSON.stringify(appState));
+        }
+        if (window.AndroidBridge?.openInGameHudEditor && window.AndroidBridge.openInGameHudEditor()) {
+          return;
+        }
+        showToast("Abra o jogo para editar o HUD na tela");
+      });
+    }
+
     function renderHudSchema() {
       const container = document.getElementById("hud-dynamic-options");
       container.innerHTML = "";
@@ -1156,6 +1175,7 @@
       initVideoEvents();
       renderControlsStage();
       initControlsEvents();
+      initHudEvents();
       renderHudSchema();
       renderLanguageOptions();
       initLanguageEvents();

@@ -110,11 +110,13 @@ int main(int argc, char **argv) {
             }
         }
     }
-    if (const char *ext = SDL_GetAndroidExternalStoragePath(); ext && *ext &&
+    // A pasta MM3D na raiz da memória interna tem prioridade: usa os dados já existentes (validados pelo
+    // LauncherActivity) e não baixa de novo.
+    if (std::filesystem::exists(sdcard_mm3d / "exheader.bin")) {
+        dir = sdcard_mm3d.string();
+    } else if (const char *ext = SDL_GetAndroidExternalStoragePath(); ext && *ext &&
         std::filesystem::exists(std::filesystem::path(ext) / "game" / "exheader.bin")) {
         dir = (std::filesystem::path(ext) / "game").string();
-    } else if (std::filesystem::exists(sdcard_mm3d / "exheader.bin")) {
-        dir = sdcard_mm3d.string();
     } else {
         dir = (std::filesystem::path(internal_base) / "game").string();
     }

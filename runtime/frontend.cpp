@@ -29,6 +29,7 @@
 #include "kernel.h"
 #include "loader.h"
 #include "hud.h"
+#include "mm3d_minimap.h"
 #include "onescreen.h"
 #include "profile.h"
 #include "menu.h"
@@ -280,11 +281,15 @@ static std::atomic<bool> in_background;  // (iOS) the app is not on screen: noth
 #include <jni.h>
 static std::atomic<bool> g_reload_settings{false};
 static std::atomic<bool> g_open_touch_editor{false};
+static std::atomic<bool> g_open_hud_editor{false};
 extern "C" JNIEXPORT void JNICALL Java_org_recomp3ds_mm3d_MainActivity_nativeReloadSettings(JNIEnv *, jclass) {
     g_reload_settings.store(true);
 }
 extern "C" JNIEXPORT void JNICALL Java_org_recomp3ds_mm3d_MainActivity_nativeOpenTouchEditor(JNIEnv *, jclass) {
     g_open_touch_editor.store(true);
+}
+extern "C" JNIEXPORT void JNICALL Java_org_recomp3ds_mm3d_MainActivity_nativeOpenHudEditor(JNIEnv *, jclass) {
+    g_open_hud_editor.store(true);
 }
 #endif
 static bool SDLCALL app_events(void *, SDL_Event *ev) {
@@ -639,7 +644,8 @@ static const u32 *bottom_stats(const u32 *img, int w, int h, int &pitch) {
     bottom_cover = n ? (float)cover / n : 1;
     bottom_opaque = n ? (float)opaque / n : 1;
     if (onescreen::active()) onescreen::bottom_image(img, w, h);
-    if (g_game.program_id == 0x0004000000125600ull && g_settings.hud_map && g_settings.hud)
+    if (g_game.program_id == 0x0004000000125600ull && g_settings.hud_map && g_settings.hud &&
+        !mm3d_minimap_native_active())
         hud::bottom_image(img, w, h, pitch);
     return img;
 }
@@ -741,7 +747,7 @@ struct Placement {
     bool panel = false;         // the bottom screen is a panel over the top one (profile "focus panel")
     bool card = false;          // ... drawn as a card (it is opaque), else floating on its own alpha
     bool file_select = false;   // MM3D Select File: custom compact info card + cropped save slots
-    bool mm3d_desc_beside = false;  // MM3D Items/Masks/Gear: crop top-screen description box beside bottom panel
+    bool side_by_side = false;      // top and bottom screens shown apart: do not dim the top screen
 };
 static float panel_anim;  // 0..1: the panel coming in / going out
 static Placement placement;
@@ -992,39 +998,30 @@ static void place_screens() {
         placement.alpha = e;
         return;
     }
-    // MM3D single-screen menus: keep the top screen full size and compose the active bottom-screen menu
-    // (Items, Masks, Gear, Bomber's Notebook, Ocarina) as a panel over the top screen.
+    // MM3D single-screen menus (Items, Masks, Gear, Bomber's Notebook, Ocarina): show the top screen
+    // and the bottom screen side by side, with no window covering the other.
     // Note: Map (World Map / Song of Soaring / Dungeon Map) already renders on the top screen, so no overlay is drawn over it.
     const Mm3dScreen mm_scr = mm3d_active_screen();
     if (!manual_flip && (mm_scr == Mm3dScreen::ITEMS || mm_scr == Mm3dScreen::MASKS ||
                          mm_scr == Mm3dScreen::GEAR || mm_scr == Mm3dScreen::SCHEDULE ||
                          mm_scr == Mm3dScreen::OCARINA)) {
         panel_anim = std::clamp(panel_anim + 0.2f, 0.0f, 1.0f);
-        placement.top = fit(0);
-        placement.bottom = {};
+        const SDL_FRect t = fit(0);
         placement.bottom_src = {};
         placement.pip = -1;
         pip_rect = pip_grip = pip_handle = {};
-        const SDL_FRect t = placement.top;
-        const float k = t.h / 240.0f;
-        const float e = 1.0f - (1.0f - panel_anim) * (1.0f - panel_anim);
-        const float slide = (1.0f - e) * 14.0f * k;
-        if (mm_scr == Mm3dScreen::SCHEDULE) {
-            const float ph = 240.0f * k * 0.88f, pw = ph * (320.0f / 240.0f);
-            placement.bottom = {t.x + (t.w - pw) * 0.5f, t.y + (t.h - ph) * 0.5f + slide, pw, ph};
-        } else if (mm_scr == Mm3dScreen::OCARINA) {
-            const float ph = 240.0f * k * 0.72f, pw = ph * (320.0f / 240.0f);
-            placement.bottom = {t.x + t.w - pw - 8.0f * k, t.y + t.h - ph - 8.0f * k + slide, pw, ph};
-        } else {
-            // Items, Masks, Gear: dock on the right and crop the top-screen description box to the bottom-left
-            // so all description text remains 100% visible beside the menu.
-            const float ph = 240.0f * k * 0.78f, pw = ph * (320.0f / 240.0f);
-            placement.bottom = {t.x + t.w - pw - 8.0f * k, t.y + (t.h - ph) * 0.5f + slide, pw, ph};
-            placement.mm3d_desc_beside = true;
-        }
         placement.panel = true;
         placement.card = true;
-        placement.alpha = e;
+        placement.alpha = 1.0f - (1.0f - panel_anim) * (1.0f - panel_anim);
+        placement.side_by_side = true;
+        const float k = t.h / 240.0f;
+        const float gap = 6.0f * k;
+        const float h = std::min(t.h, (t.w - gap) / (400.0f / 240.0f + 320.0f / 240.0f));
+        const float tw = h * (400.0f / 240.0f), bw = h * (320.0f / 240.0f);
+        const float x0 = t.x + (t.w - (tw + gap + bw)) * 0.5f;
+        const float y0 = t.y + (t.h - h) * 0.5f;
+        placement.top = {x0, y0, tw, h};
+        placement.bottom = {x0 + tw + gap, y0 + (1.0f - placement.alpha) * 14.0f * k, bw, h};
         return;
     }
     panel_anim = 0;
@@ -1267,15 +1264,16 @@ static void rounded_rect(SDL_Renderer *r, SDL_Texture *t, const SDL_FRect &d, fl
     SDL_RenderGeometry(r, t, v.data(), (int)v.size(), idx.data(), (int)idx.size());
 }
 
-static void draw_panel(SDL_Renderer *r, SDL_Texture *t, const SDL_FRect &top, const SDL_FRect &d, bool card,
-                       float a, float f) {
+static void draw_panel(SDL_Renderer *r, SDL_Texture *t, float k, const SDL_FRect *dim, const SDL_FRect &d,
+                       bool card, float a, float f) {
     if (!t || !d.w) return;
     SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
-    const float k = top.h / 240;
     // the world dims behind it: fully for a card, as much as floating content covers (a menu more than a
-    // speech bubble)
-    SDL_SetRenderDrawColorFloat(r, 0, 0, 0, (card ? 0.38f : 0.45f * std::min(1.0f, bottom_cover * 1.6f)) * a);
-    SDL_RenderFillRect(r, &top);
+    // speech bubble). A side-by-side panel passes no dim rect: nothing is under it.
+    if (dim) {
+        SDL_SetRenderDrawColorFloat(r, 0, 0, 0, (card ? 0.38f : 0.45f * std::min(1.0f, bottom_cover * 1.6f)) * a);
+        SDL_RenderFillRect(r, dim);
+    }
     if (card) {
         for (int i = 3; i >= 1; i--) {  // a soft shadow
             const float g = i * 2.5f * k;
@@ -1392,37 +1390,9 @@ static void present() {
         if (corner) SDL_SetTextureAlphaModFloat(t, 1);
     };
     if (pl.panel) {
-        if (pl.mm3d_desc_beside && t_top && pl.bottom.x > pl.top.x + 20.0f) {
-            // Draw only the top header bar, the centered 3D item preview, and the full description box
-            // on the left column (with BLENDMODE_NONE so there is zero ghosting or duplicate text),
-            // then draw the bottom-screen menu panel on the right.
-            const float k = pl.top.h / 240.0f;
-            const float sx = (float)t_top->w / 400.0f, sy = (float)t_top->h / 240.0f;
-            const float left_w = pl.bottom.x - pl.top.x;
-            const float avail_w = std::max(40.0f, left_w - 14.0f * k);
-            const float dh = std::min(76.0f * k, avail_w * (76.0f / 312.0f) * 1.15f);
-            const SDL_FRect hdr_src{0.0f, 0.0f, 400.0f * sx, 28.0f * sy};
-            const SDL_FRect hdr_dst{pl.top.x, pl.top.y, pl.top.w, 28.0f * k};
-            const SDL_FRect desc_src{44.0f * sx, 160.0f * sy, 312.0f * sx, 76.0f * sy};
-            const SDL_FRect desc_dst{pl.top.x + 6.0f * k, pl.top.y + pl.top.h - dh - 8.0f * k, avail_w, dh};
-            const float model_top = pl.top.y + 28.0f * k;
-            const float model_avail_h = std::max(20.0f, desc_dst.y - model_top - 4.0f * k);
-            const float mh = model_avail_h;
-            const float mw = std::min(avail_w, mh * (200.0f / 130.0f));
-            const SDL_FRect model_src{100.0f * sx, 28.0f * sy, 200.0f * sx, 130.0f * sy};
-            const SDL_FRect model_dst{pl.top.x + (left_w - mw) * 0.5f, model_top + (model_avail_h - mh) * 0.5f, mw, mh};
-
-            set_filter(t_top, pl.top.w * f, t_top->w);
-            SDL_SetTextureBlendMode(t_top, SDL_BLENDMODE_NONE);
-            SDL_SetTextureAlphaModFloat(t_top, 1.0f);
-            SDL_RenderTexture(renderer, t_top, &hdr_src, &hdr_dst);
-            SDL_RenderTexture(renderer, t_top, &model_src, &model_dst);
-            SDL_RenderTexture(renderer, t_top, &desc_src, &desc_dst);
-            draw_panel(renderer, t_bottom, {0, 0, 0, pl.top.h}, pl.bottom, pl.card, pl.alpha, f);
-        } else {
-            draw(0);
-            draw_panel(renderer, t_bottom, pl.top, pl.bottom, pl.card, pl.alpha, f);
-        }
+        draw(0);
+        draw_panel(renderer, t_bottom, pl.top.h / 240.0f, pl.side_by_side ? nullptr : &pl.top, pl.bottom,
+                   pl.card, pl.alpha, f);
         stacks::draw(renderer, pl.bottom, f, pl.alpha);
     } else {
         // the corner screen goes over the main one
@@ -1459,8 +1429,11 @@ static void present() {
     }
     // the HUD over the top screen: the bottom screen's information when it is out of sight (or always)
     const bool bottom_seen = window2 || (pl.bottom.w && (pl.pip != 1 || pl.alpha > 0.5f));
-    if (hud::editing() || (pl.top.w && pl.pip != 0 && (g_settings.hud == 2 || (g_settings.hud == 1 && !bottom_seen))))
-        hud::draw(renderer, pl.top, t_bottom);
+    const bool show_hud = hud::editing() || (pl.top.w && pl.pip != 0 && (g_settings.hud == 2 || (g_settings.hud == 1 && !bottom_seen)));
+    hud::set_mm3d_top_overlay(show_hud);
+    if (show_hud) hud::draw(renderer, pl.top, t_bottom);
+    // The ocarina tablature stays on the top screen even with the extra HUD turned off.
+    if (!paused && g_game.program_id == 0x0004000000125600ull) hud::draw_mm3d_ocarina(renderer, pl.top);
     onescreen::draw(renderer, t_bottom, f);
     if (touch::enabled() && !menu::is_open() && !menu::keyboard_open() && !hud::editing()) touch::draw();
     menu::draw();
@@ -2158,7 +2131,12 @@ void frontend_run() {
                 g_settings.scale, g_settings.layout, g_settings.tex_filter, g_settings.volume);
         }
         if (g_open_touch_editor.exchange(false)) {
+            hud::set_editing(false);
             touch::set_editing(true);
+        }
+        if (g_open_hud_editor.exchange(false) && g_game.program_id == 0x0004000000125600ull) {
+            touch::set_editing(false);
+            hud::set_editing(true);
         }
 #endif
         update_auto_scale();
@@ -2206,12 +2184,18 @@ void frontend_run() {
                 if (mm3d_pause_screen(scr) && flick != 0 && flick != prev_tab_flick)
                     b |= (flick < 0) ? BTN_L : BTN_R;
                 prev_tab_flick = flick;
+                // Ocarina free play: the tablature overlay (runtime/hud.cpp) cycles the learned
+                // songs with D-pad left/right and consumes those two bits while it is shown.
+                b = hud::mm3d_ocarina_input(b);
             }
             {
                 std::lock_guard<std::mutex> lk(input_m);
                 input_now = {b, cx, cy, touch, tx, ty, sx, sy};
             }
-            if (!paused) kernel::gsp_vblank();  // the game waits for VBlank, so it stops while the menu is open
+            // In the MM3D HUD editor the game keeps rendering (input stays blocked) so the native
+            // minimap follows the drag live on the top screen.
+            const bool live_hud_edit = hud::editing() && g_game.program_id == 0x0004000000125600ull;
+            if (!paused || live_hud_edit) kernel::gsp_vblank();  // the game waits for VBlank, so it stops while the menu is open
             profile::update();
             uiview::keep_filling(renderer);
             update_touch_layout();

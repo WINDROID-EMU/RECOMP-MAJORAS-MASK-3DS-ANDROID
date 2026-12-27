@@ -94,6 +94,10 @@ struct Hook {
     std::optional<std::array<U32,2>> player_xy;
     std::optional<std::array<U32,5>> radar_identity;
     float notice_opacity = 1.f;
+    // Android HUD editor: explicit top-screen target rectangle (400x240 units).
+    // When set, the map geometry is scaled uniformly and translated to fit it.
+    bool target = false;
+    float target_x = 0.f, target_y = 0.f, target_w = 0.f, target_h = 0.f;
     void UpdateNoticeFade(U32 game,float step) {
         if(game!=notice_game)notice_opacity=1.f;
         notice_game=game;
@@ -256,7 +260,7 @@ struct Hook {
         const bool has_map=std::any_of(selected.begin(),selected.end(),[&](const Entry& e){
             return e.object==*map0||e.object==*map1;
         });
-        float map_right=-1e9f,map_bottom=-1e9f;
+        float map_left=1e9f,map_top=1e9f,map_right=-1e9f,map_bottom=-1e9f;
         const auto number=[&](U32 at)->std::optional<float>{
             auto bits=m.Read(at);if(!bits)return {};
             const float v=std::bit_cast<float>(*bits);
@@ -283,6 +287,7 @@ struct Hook {
                     }
                     if(!std::isfinite(edge))return;
                     auto& maximum=axis?map_bottom:map_right;maximum=std::max(maximum,edge);
+                    auto& minimum=axis?map_top:map_left;minimum=std::min(minimum,edge);
                 }
             }
         }
@@ -299,10 +304,18 @@ struct Hook {
         const float pivot_x=base_x+scale*map_right,pivot_y=base_y+scale*map_bottom;
         const auto zoom_x=[&](float x){return x*zoom+pivot_x*(1-zoom);};
         const auto zoom_y=[&](float y){return y*zoom+pivot_y*(1-zoom);};
-        const float offset_x=zoom_x(base_x+map_right*pivot_weight);
-        const float offset_y=zoom_y(base_y+map_bottom*pivot_weight);
+        float offset_x=zoom_x(base_x+map_right*pivot_weight);
+        float offset_y=zoom_y(base_y+map_bottom*pivot_weight);
         const float viewport_scale=scale;
         scale*=local_scale*zoom;
+        // Android HUD editor: fit the minimap into the rectangle chosen in the
+        // HUD editor (top-screen 400x240 coordinates) instead of the margins.
+        if(target && has_map && map_right>map_left && map_bottom>map_top && target_w>0.f && target_h>0.f) {
+            const float rw=map_right-map_left, rh=map_bottom-map_top;
+            scale=std::min(target_w/rw,target_h/rh);
+            offset_x=target_x+(target_w-rw*scale)*0.5f-map_left*scale;
+            offset_y=target_y+(target_h-rh*scale)*0.5f-map_top*scale;
+        }
         for (const auto& e:selected) {
             if (!valid(e.object,0x3a8)) return;
             auto n=m.Read(e.object+0x2c8), cap=m.Read(e.object+0x2c4);

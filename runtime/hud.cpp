@@ -3,6 +3,7 @@
 #include "hud.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <functional>
@@ -11,7 +12,9 @@
 #include <string>
 #include <vector>
 
+#include "frontend.h"
 #include "loader.h"
+#include "mm3d_minimap.h"
 #include "profile.h"
 #include "rt.h"
 #include "settings.h"
@@ -447,12 +450,20 @@ SDL_Texture *crop_icon_tex(SDL_Renderer *r, const std::vector<u32> &atlas, int a
     return t;
 }
 
-const Mm3dDpadIcons &mm3d_dpad_icons(SDL_Renderer *r) {
-    static Mm3dDpadIcons icons;
-    if (icons.tried) return icons;
-    icons.tried = true;
+// The game's 512x512 ETC1A4 item icon atlas (icon_item_menu00.ctxb in /layout/Joker.Main.gar), decoded once and
+// shared by the D-pad mask icons and by the equipped item buttons (a 12x12 grid of 40x40 cells, step 42.25 px).
+struct Mm3dIconAtlas {
+    std::vector<u32> px;
+    bool tried = false;
+    bool ok = false;
+};
+
+const Mm3dIconAtlas &mm3d_icon_atlas() {
+    static Mm3dIconAtlas atlas;
+    if (atlas.tried) return atlas;
+    atlas.tried = true;
     const std::vector<u8> gar = kernel::romfs_file("/layout/Joker.Main.gar");
-    if (gar.size() < 0x40050) return icons;
+    if (gar.size() < 0x40050) return atlas;
     // Find the 512x512 ETC1A4 icon_item_menu00.ctxb chunk (size 262216 = 0x48 header + 0x40000 data)
     for (size_t i = 0xD000; i + 0x40048 <= gar.size(); i += 4) {
         if (memcmp(&gar[i], "ctxb", 4) != 0) continue;
@@ -460,17 +471,174 @@ const Mm3dDpadIcons &mm3d_dpad_icons(SDL_Renderer *r) {
         const u16 w = le16(&gar[i + 0x2C]);
         const u16 h = le16(&gar[i + 0x2E]);
         if (sz == 262216 && w == 512 && h == 512) {
-            std::vector<u32> rgba;
-            if (!decode_etc1a4(&gar[i + 0x48], 512 * 512, 512, 512, rgba)) return icons;
-            // Exact 12x12 grid cells (512/12 ~= 42.67 px), trimmed at edges to remove neighbor bleed
-            icons.goron = crop_icon_tex(r, rgba, 512, 43, 171, 41, 38);   // row 4, col 1
-            icons.zora = crop_icon_tex(r, rgba, 512, 86, 171, 41, 39);    // row 4, col 2
-            icons.deku = crop_icon_tex(r, rgba, 512, 1, 171, 41, 39);     // row 4, col 0
-            icons.ocarina = crop_icon_tex(r, rgba, 512, 1, 2, 40, 40);    // row 0, col 0
-            return icons;
+            if (decode_etc1a4(&gar[i + 0x48], 512 * 512, 512, 512, atlas.px)) atlas.ok = true;
+            return atlas;
         }
     }
+    return atlas;
+}
+
+const Mm3dDpadIcons &mm3d_dpad_icons(SDL_Renderer *r) {
+    static Mm3dDpadIcons icons;
+    if (icons.tried) return icons;
+    icons.tried = true;
+    const Mm3dIconAtlas &atlas = mm3d_icon_atlas();
+    if (!atlas.ok) return icons;
+    // Exact 12x12 grid cells, trimmed at edges to remove neighbor bleed
+    icons.goron = crop_icon_tex(r, atlas.px, 512, 43, 171, 41, 38);   // row 4, col 1
+    icons.zora = crop_icon_tex(r, atlas.px, 512, 86, 171, 41, 39);    // row 4, col 2
+    icons.deku = crop_icon_tex(r, atlas.px, 512, 1, 171, 41, 39);     // row 4, col 0
+    icons.ocarina = crop_icon_tex(r, atlas.px, 512, 1, 2, 40, 40);    // row 0, col 0
     return icons;
+}
+
+// MM3D inventory item id -> cell (col, row) in the item icon atlas; false when the id has no icon.
+// Row 0/1/2 hold the equipment, bottles and bottle contents in item-id order (0x05, 0x0b, 0x11 unused);
+// rows 4/5 hold the 24 masks in item-id order (0x32 Deku, 0x33 Goron, 0x34 Zora ... 0x49 Giant's).
+bool mm3d_item_cell(u8 id, int &col, int &row) {
+    switch (id) {
+    case 0x00: col = 0; row = 0; break;              // Ocarina of Time
+    case 0x01: col = 1; row = 0; break;              // Hero's Bow
+    case 0x02: case 0x4a: col = 2; row = 0; break;   // Fire Arrows
+    case 0x03: case 0x4b: col = 3; row = 0; break;   // Ice Arrows
+    case 0x04: case 0x4c: col = 4; row = 0; break;   // Light Arrows
+    case 0x06: col = 5; row = 0; break;              // Bombs
+    case 0x07: col = 6; row = 0; break;              // Bombchus
+    case 0x08: col = 7; row = 0; break;              // Deku Stick
+    case 0x09: col = 8; row = 0; break;              // Deku Nut
+    case 0x0a: col = 9; row = 0; break;              // Magic Bean
+    case 0x0c: col = 10; row = 0; break;             // Powder Keg
+    case 0x0d: col = 11; row = 0; break;             // Pictograph Box
+    case 0x0e: col = 0; row = 1; break;              // Lens of Truth
+    case 0x0f: col = 1; row = 1; break;              // Hookshot
+    case 0x10: col = 2; row = 1; break;              // Great Fairy's Sword
+    case 0x12: col = 3; row = 1; break;              // Empty Bottle
+    case 0x13: col = 4; row = 1; break;              // Red Potion
+    case 0x14: col = 5; row = 1; break;              // Green Potion
+    case 0x15: col = 6; row = 1; break;              // Blue Potion
+    case 0x16: col = 7; row = 1; break;              // Fairy
+    case 0x17: col = 8; row = 1; break;              // Deku Princess
+    case 0x18: col = 9; row = 1; break;              // Milk
+    case 0x19: col = 10; row = 1; break;             // Milk (half)
+    case 0x1a: col = 11; row = 1; break;             // Fish
+    case 0x1b: col = 0; row = 2; break;              // Bug
+    case 0x1c: col = 1; row = 2; break;              // Blue Fire
+    case 0x1d: case 0x1e: col = 2; row = 2; break;   // Poe
+    case 0x1f: col = 3; row = 2; break;              // Spring Water
+    case 0x21: col = 4; row = 2; break;              // Zora Egg
+    case 0x20: col = 5; row = 2; break;              // Hot Spring Water
+    case 0x22: col = 6; row = 2; break;              // Gold Dust
+    case 0x24: col = 7; row = 2; break;              // Seahorse
+    case 0x23: col = 8; row = 2; break;              // Mushroom
+    case 0x25: case 0x26: case 0x27: col = 9; row = 2; break;  // Chateau Romani
+    case 0x28: col = 10; row = 2; break;             // Tear
+    case 0x29: col = 0; row = 3; break;              // Deeds
+    case 0x2a: col = 1; row = 3; break;
+    case 0x2b: col = 2; row = 3; break;
+    case 0x2c: col = 4; row = 3; break;
+    case 0x2d: col = 3; row = 3; break;              // Key
+    case 0x2e: col = 5; row = 3; break;              // Letters
+    case 0x2f: col = 7; row = 3; break;
+    case 0x30: col = 6; row = 3; break;              // Pendant
+    default:
+        if (id >= 0x32 && id <= 0x3d) { col = id - 0x32; row = 4; }
+        else if (id >= 0x3e && id <= 0x49) { col = id - 0x3e; row = 5; }
+        else return false;
+        break;
+    }
+    return true;
+}
+
+std::map<u32, SDL_Texture *> mm3d_item_tex_cache;
+
+SDL_Texture *mm3d_item_icon(SDL_Renderer *r, u8 id) {
+    auto it = mm3d_item_tex_cache.find(id);
+    if (it != mm3d_item_tex_cache.end()) return it->second;
+    int col = 0, row = 0;
+    SDL_Texture *t = nullptr;
+    if (mm3d_item_cell(id, col, row)) {
+        const Mm3dIconAtlas &atlas = mm3d_icon_atlas();
+        if (atlas.ok) {
+            const int x0 = (int)std::lround(1.0 + col * 42.25), y0 = (int)std::lround(2.0 + row * 42.25);
+            const int cw = std::min(40, 512 - x0), ch = std::min(40, 512 - y0);
+            if (cw > 0 && ch > 0) t = crop_icon_tex(r, atlas.px, 512, x0, y0, cw, ch);
+        }
+    }
+    return mm3d_item_tex_cache[id] = t;
+}
+
+// The game's own round item button: the beige disc with the light rim cropped from menu_top_parts00.ctxb
+// (256x128 ETC1A4 at the end of /layout/Joker.Main.Play.gar), the same round button the game shows for its
+// equipped item slots. The 38x35 sprite is sampled onto a 96x96 RGBA circle (stretched to a true circle,
+// background pixels inside the circle cleaned up and a thin dark outline added so it stays crisp on bright
+// scenes). The square rounded button is no longer used by the HUD.
+SDL_Texture *mm3d_button_tex(SDL_Renderer *r) {
+    static bool tried = false;
+    static SDL_Texture *tex = nullptr;
+    if (tried) return tex;
+    tried = true;
+    const std::vector<u8> gar = kernel::romfs_file("/layout/Joker.Main.Play.gar");
+    for (size_t i = 0x100; i + 0x8048 <= gar.size(); i += 4) {
+        if (memcmp(&gar[i], "ctxb", 4) != 0) continue;
+        if (le32(&gar[i + 4]) != 0x8048 || le16(&gar[i + 0x2C]) != 256 || le16(&gar[i + 0x2E]) != 128) continue;
+        std::vector<u32> rgba;
+        if (!decode_etc1a4(&gar[i + 0x48], 256 * 128, 256, 128, rgba)) break;
+        constexpr int N = 96;
+        const float C = (N - 1) * 0.5f, R = N * 0.5f - 1.0f;
+        std::vector<u32> out((size_t)N * N, 0);
+        // bilinear sample of the decoded 256x128 sheet
+        auto samp = [&](float sx, float sy, float &cr, float &cg, float &cb) {
+            sx = std::clamp(sx, 0.0f, 255.0f);
+            sy = std::clamp(sy, 0.0f, 127.0f);
+            const int x0 = (int)sx, y0 = (int)sy, x1 = std::min(x0 + 1, 255), y1 = std::min(y0 + 1, 127);
+            const float fx = sx - x0, fy = sy - y0;
+            const u32 p00 = rgba[(size_t)y0 * 256 + x0], p10 = rgba[(size_t)y0 * 256 + x1];
+            const u32 p01 = rgba[(size_t)y1 * 256 + x0], p11 = rgba[(size_t)y1 * 256 + x1];
+            auto mx = [&](int sh) {
+                return ((p00 >> sh) & 255) * (1 - fx) * (1 - fy) + ((p10 >> sh) & 255) * fx * (1 - fy) +
+                       ((p01 >> sh) & 255) * (1 - fx) * fy + ((p11 >> sh) & 255) * fx * fy;
+            };
+            cr = mx(0); cg = mx(8); cb = mx(16);
+        };
+        // The round button sprite sits at (148,37) size 38x35 in the sheet, centered at (166.5,54).
+        for (int y = 0; y < N; y++) {
+            for (int x = 0; x < N; x++) {
+                const float dx = (x - C) / R, dy = (y - C) / R;
+                const float dist = sqrtf(dx * dx + dy * dy);
+                const float edge = R * (1.0f - dist);
+                if (edge <= -0.5f) continue;
+                const float cover = std::clamp(edge + 0.5f, 0.0f, 1.0f);
+                float cr, cg, cb;
+                samp(166.5f + dx * 18.0f, 54.0f + dy * 16.8f, cr, cg, cb);
+                // Clean background pixels (dark blue/black) that fall inside the sprite's corners.
+                const float luma = 0.299f * cr + 0.587f * cg + 0.114f * cb;
+                if (dist > 0.30f && luma < 95.0f) {
+                    if (dist > 0.62f) { cr = 236.0f; cg = 227.0f; cb = 203.0f; }  // rim
+                    else { cr = 184.0f; cg = 170.0f; cb = 146.0f; }             // face
+                }
+                // Thin dark outline on the outer edge for contrast over bright scenes.
+                if (dist > 0.93f) {
+                    const float t = std::clamp((dist - 0.93f) / 0.07f, 0.0f, 1.0f);
+                    cr = cr * (1 - t) + 58.0f * t;
+                    cg = cg * (1 - t) + 50.0f * t;
+                    cb = cb * (1 - t) + 36.0f * t;
+                }
+                const u32 a = (u32)std::lround(cover * 255.0f);
+                out[(size_t)y * N + x] = (u32)std::clamp(cr, 0.0f, 255.0f) |
+                                         ((u32)std::clamp(cg, 0.0f, 255.0f) << 8) |
+                                         ((u32)std::clamp(cb, 0.0f, 255.0f) << 16) | (a << 24);
+            }
+        }
+        SDL_Texture *t = SDL_CreateTexture(r, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STATIC, N, N);
+        if (t) {
+            SDL_UpdateTexture(t, nullptr, out.data(), N * 4);
+            SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
+            SDL_SetTextureScaleMode(t, SDL_SCALEMODE_LINEAR);
+        }
+        tex = t;
+        break;
+    }
+    return tex;
 }
 
 void draw_mm3d_dpad_hud(SDL_Renderer *r, float cx, float cy, float k, float px, float ho,
@@ -571,6 +739,7 @@ void draw_mm3d_dpad_hud(SDL_Renderer *r, float cx, float cy, float k, float px, 
 }
 
 bool hud_edit_mode;
+std::atomic<bool> g_top_overlay{false};  // frontend: the extra HUD is drawn over the top screen
 int hud_drag_id = -1;     // 0 hearts, 1 magic, 2 rupees, 3 dpad, 4 map, 5 clock, 6 slots, 100 size slider, 101 opacity slider
 SDL_FingerID hud_drag_finger = 0;
 float hud_drag_ox, hud_drag_oy;
@@ -822,42 +991,54 @@ void draw_mm3d_hud(SDL_Renderer *r, const SDL_FRect &top, SDL_Texture *bottom) {
     const float dr = 27.0f * k;
     hud_elem_r[3] = {dp.x - dr, dp.y - dr, dr * 2.0f, dr * 2.0f};
 
-    // 4: Transparent MM3D map layer extracted from bottom-screen pixels
+    // 4: Minimap. The game's own minimap is intercepted in the engine (runtime/mm3d_minimap.cpp)
+    // and moved to the top screen; it is not copied from bottom-screen pixels. The old pixel
+    // copy is only a fallback when that hook is not available (different ROM code).
     hud_elem_r[4] = {};
     if (g_settings.hud_map || ed) {
         const float map_w = 96.0f * k;
         const float map_h = map_w * ((float)kMapSrcH / (float)kMapSrcW);
         const SDL_FPoint mp = anchor(4, top.x + top.w - map_w - 8.0f * bk, top.y + top.h - map_h - 8.0f * bk);
         const SDL_FRect dst{mp.x, mp.y, map_w, map_h};
+        const bool native = mm3d_minimap_native_active();
 
-        bool has_tex = false;
-        {
-            std::lock_guard<std::mutex> lock(map_tex_mutex);
-            if (map_px_dirty && map_px_buf.size() == (size_t)kMapSrcW * kMapSrcH) {
-                if (!mm3d_map_tex) {
-                    mm3d_map_tex = SDL_CreateTexture(r, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, kMapSrcW, kMapSrcH);
-                    if (mm3d_map_tex) {
-                        SDL_SetTextureBlendMode(mm3d_map_tex, SDL_BLENDMODE_BLEND);
-                        SDL_SetTextureScaleMode(mm3d_map_tex, SDL_SCALEMODE_LINEAR);
-                    }
-                }
-                if (mm3d_map_tex) SDL_UpdateTexture(mm3d_map_tex, nullptr, map_px_buf.data(), kMapSrcW * 4);
-                map_px_dirty = false;
+        if (native) {
+            // Drawn by the game's own layout pass on the top screen. In the editor show only
+            // the outline of the box that follows its position.
+            if (ed) {
+                SDL_SetRenderDrawColorFloat(r, 0.95f, 0.92f, 0.72f, 0.85f * ho);
+                SDL_RenderRect(r, &dst);
             }
-            has_tex = mm3d_map_tex && map_has_pixels;
-        }
+        } else {
+            bool has_tex = false;
+            if (g_settings.hud_map) {
+                std::lock_guard<std::mutex> lock(map_tex_mutex);
+                if (map_px_dirty && map_px_buf.size() == (size_t)kMapSrcW * kMapSrcH) {
+                    if (!mm3d_map_tex) {
+                        mm3d_map_tex = SDL_CreateTexture(r, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, kMapSrcW, kMapSrcH);
+                        if (mm3d_map_tex) {
+                            SDL_SetTextureBlendMode(mm3d_map_tex, SDL_BLENDMODE_BLEND);
+                            SDL_SetTextureScaleMode(mm3d_map_tex, SDL_SCALEMODE_LINEAR);
+                        }
+                    }
+                    if (mm3d_map_tex) SDL_UpdateTexture(mm3d_map_tex, nullptr, map_px_buf.data(), kMapSrcW * 4);
+                    map_px_dirty = false;
+                }
+                has_tex = mm3d_map_tex && map_has_pixels;
+            }
 
-        if (has_tex) {
-            SDL_SetTextureAlphaModFloat(mm3d_map_tex, ho);
-            SDL_RenderTexture(r, mm3d_map_tex, nullptr, &dst);
-            SDL_SetTextureAlphaModFloat(mm3d_map_tex, 1.0f);
-        } else if (ed) {
-            SDL_SetRenderDrawColorFloat(r, 0.05f, 0.05f, 0.07f, 0.45f * ho);
-            SDL_RenderFillRect(r, &dst);
-            const Tex &mt = text(r, "MAP", 9.0f, px);
-            if (mt.t) {
-                const SDL_FRect ld{mp.x + (map_w - mt.w * k) * 0.5f, mp.y + (map_h - mt.h * k) * 0.5f, mt.w * k, mt.h * k};
-                SDL_RenderTexture(r, mt.t, nullptr, &ld);
+            if (has_tex) {
+                SDL_SetTextureAlphaModFloat(mm3d_map_tex, ho);
+                SDL_RenderTexture(r, mm3d_map_tex, nullptr, &dst);
+                SDL_SetTextureAlphaModFloat(mm3d_map_tex, 1.0f);
+            } else if (ed) {
+                SDL_SetRenderDrawColorFloat(r, 0.05f, 0.05f, 0.07f, 0.45f * ho);
+                SDL_RenderFillRect(r, &dst);
+                const Tex &mt = text(r, "MAP", 9.0f, px);
+                if (mt.t) {
+                    const SDL_FRect ld{mp.x + (map_w - mt.w * k) * 0.5f, mp.y + (map_h - mt.h * k) * 0.5f, mt.w * k, mt.h * k};
+                    SDL_RenderTexture(r, mt.t, nullptr, &ld);
+                }
             }
         }
         (void)bottom;
@@ -899,33 +1080,65 @@ void draw_mm3d_hud(SDL_Renderer *r, const SDL_FRect &top, SDL_Texture *bottom) {
     }
 
     // 6: Equipped Action/Item Slots (X, Y, I/ZL, II/ZR)
+    // Drawn with the game's own ROUND item button (beige disc with light rim from menu_top_parts00.ctxb) and
+    // the equipped item's icon from the 512x512 item icon atlas; the old generic rectangles are only a fallback.
     {
-        const float sw = 28.0f * k, sh = 12.0f * k, gap = 2.0f * k;
-        const float total_w = sw * 2.0f + gap, total_h = sh * 2.0f + gap;
+        const float btw = 22.0f * k, bth = 22.0f * k, gap = 1.5f * k;  // circle diameter / spacing
+        const float total_w = btw * 2.0f + gap, total_h = bth * 2.0f + gap;
         const SDL_FPoint sp = anchor(6, top.x + top.w - total_w - 66.0f * bk, top.y + 8.0f * bk);
-        const struct { const char *btn; u8 item; float dx, dy; float r, g, b; } slots[4] = {
-            {"X",  eq_x,  0.0f,       0.0f,      0.22f, 0.56f, 0.88f},
-            {"Y",  eq_y,  sw + gap,   0.0f,      0.20f, 0.72f, 0.42f},
-            {"I",  eq_i,  0.0f,       sh + gap,  0.82f, 0.58f, 0.18f},
-            {"II", eq_ii, sw + gap,   sh + gap,  0.76f, 0.34f, 0.34f},
+        const struct { const char *btn; u8 item; float dx, dy; } slots[4] = {
+            {"X",  eq_x,  0.0f,      0.0f},
+            {"Y",  eq_y,  btw + gap, 0.0f},
+            {"I",  eq_i,  0.0f,      bth + gap},
+            {"II", eq_ii, btw + gap, bth + gap},
         };
+        SDL_Texture *base = mm3d_button_tex(r);
         for (const auto &sl : slots) {
             const bool used = sl.item != 0xff && sl.item != 0xfe;
-            const float a = (used ? 0.85f : 0.38f) * ho;
-            const SDL_FRect br{sp.x + sl.dx, sp.y + sl.dy, sw, sh};
-            SDL_SetRenderDrawColorFloat(r, 0.06f, 0.06f, 0.09f, a);
-            SDL_RenderFillRect(r, &br);
-            SDL_SetRenderDrawColorFloat(r, sl.r, sl.g, sl.b, a);
-            SDL_RenderRect(r, &br);
+            const float a = (used ? 1.0f : 0.55f) * ho;
+            const SDL_FRect br{sp.x + sl.dx, sp.y + sl.dy, btw, bth};
+            if (base) {
+                SDL_SetTextureAlphaModFloat(base, a);
+                SDL_RenderTexture(r, base, nullptr, &br);
+                SDL_SetTextureAlphaModFloat(base, 1.0f);
+            } else {
+                // Fallback: filled circle-ish square with a beige border.
+                SDL_SetRenderDrawColorFloat(r, 0.06f, 0.06f, 0.09f, 0.85f * a);
+                SDL_RenderFillRect(r, &br);
+                SDL_SetRenderDrawColorFloat(r, 0.82f, 0.78f, 0.62f, 0.9f * a);
+                SDL_RenderRect(r, &br);
+            }
+            // Item icon stays inside the round face (the rim takes about 18% of the radius).
+            if (used) {
+                if (SDL_Texture *icon_t = mm3d_item_icon(r, sl.item)) {
+                    const float is = std::min(btw, bth) * 0.56f;
+                    const SDL_FRect ir{br.x + (btw - is) * 0.5f, br.y + (bth - is) * 0.5f + 0.6f * k, is, is};
+                    SDL_SetTextureAlphaModFloat(icon_t, ho);
+                    SDL_RenderTexture(r, icon_t, nullptr, &ir);
+                    SDL_SetTextureAlphaModFloat(icon_t, 1.0f);
+                }
+            }
             char lbl[24];
-            snprintf(lbl, sizeof lbl, "%s:%s", sl.btn, mm3d_item_label(sl.item));
-            const Tex &lt = text(r, lbl, 6.0f, px);
+            if (base || !used) snprintf(lbl, sizeof lbl, "%s", sl.btn);
+            else snprintf(lbl, sizeof lbl, "%s:%s", sl.btn, mm3d_item_label(sl.item));
+            const Tex &lt = text(r, lbl, base ? 5.0f : 6.0f, px);
             if (lt.t) {
-                const Uint8 ch_col = (Uint8)std::lround(255.0f * (used ? ho : 0.45f * ho));
+                const float la = (used ? 1.0f : 0.55f) * ho;
+                const float tw = base ? lt.w * k : std::min(lt.w * k, btw - 2.0f * k);
+                // Round buttons: the label sits on the rim at the top-left, with a dark shadow for legibility
+                // on the light beige rim (the old square drew it at the corner).
+                const SDL_FRect td{base ? br.x + 2.0f * k : br.x + (btw - tw) * 0.5f,
+                                   br.y + (base ? 1.2f * k : (bth - lt.h * k) * 0.5f), tw, lt.h * k};
+                if (base) {
+                    const SDL_FRect ts{td.x + 0.7f * k, td.y + 0.7f * k, tw, lt.h * k};
+                    const Uint8 sh_col = (Uint8)std::lround(90.0f * la);
+                    SDL_SetTextureColorMod(lt.t, sh_col, sh_col, sh_col);
+                    SDL_SetTextureAlphaModFloat(lt.t, la);
+                    SDL_RenderTexture(r, lt.t, nullptr, &ts);
+                }
+                const Uint8 ch_col = base ? (Uint8)std::lround(255.0f) : (Uint8)std::lround(255.0f * la);
                 SDL_SetTextureColorMod(lt.t, ch_col, ch_col, ch_col);
-                SDL_SetTextureAlphaModFloat(lt.t, used ? ho : 0.45f * ho);
-                const float tw = std::min(lt.w * k, sw - 2.0f * k);
-                const SDL_FRect td{br.x + (sw - tw) * 0.5f, br.y + (sh - lt.h * k) * 0.5f, tw, lt.h * k};
+                SDL_SetTextureAlphaModFloat(lt.t, base ? 1.0f : la);
                 SDL_RenderTexture(r, lt.t, nullptr, &td);
                 SDL_SetTextureColorMod(lt.t, 255, 255, 255);
                 SDL_SetTextureAlphaModFloat(lt.t, 1.0f);
@@ -1001,6 +1214,315 @@ void draw_mm3d_hud(SDL_Renderer *r, const SDL_FRect &top, SDL_Texture *bottom) {
 }
 
 }  // namespace
+
+// ---- MM3D in-game ocarina tablature (free-play ocarina guide) ----
+// While the ocarina is out in free play, show the selected learned song's tablature over the top
+// screen and advance it as the player plays the notes. Data comes from the game's own tables:
+//   gOcarinaSongButtons (0x6A2AF6, 9 bytes a row: count, then notes 0=L 1=R 2=Y 3=X 4=A),
+//   SaveData.questItems at 0x7751D8 + 0x1F8 (bit 6 + song row; lullaby intro bit 24; scarecrow
+//   row 22 when recorded) and the main screen check from draw_mm3d_hud().
+// The ocarina free-play state is MessageWindow::msgMode at *(0x6B372C) + 0x42C == 0xD; the
+// learning mode (teacher shows the song, player repeats it) is MSGMODE_OCARINA_AWAIT_INPUT (0x20).
+namespace ocguide {
+constexpr u32 kSongTable = 0x006A2AF6u;
+constexpr u32 kMessageWindow = 0x006B372Cu;
+constexpr u32 kMainScreen = 0x00656B04u;
+constexpr u32 kScreenContext = 0x0072F5BCu;
+constexpr u32 kCommonData = 0x007751D8u;
+constexpr int kScarecrowRow = 22;
+struct Song { int row; const char *title; };
+// Same order as the game's song list: Time, Healing, Epona, Soaring, Storms, Sonata, Goron
+// Lullaby, Lullaby Intro, New Wave, Elegy, Oath, Inverted Time, Double Time, Scarecrow.
+const Song kSongs[] = {
+    {6, "Cancao do Tempo"},        {7, "Cancao da Cura"},        {8, "Cancao da Epona"},
+    {9, "Cancao do Voo"},          {10, "Cancao da Tempestade"}, {0, "Sonata do Despertar"},
+    {1, "Ninar de Goron"},         {14, "Intro do Ninar"},       {2, "Nova Bossa Nova"},
+    {3, "Elegia do Vazio"},        {4, "Juramento a Ordem"},     {12, "Tempo Invertido"},
+    {13, "Tempo Dobrado"},           {22, "Cancao do Espantalho"},
+};
+constexpr int kSongCount = sizeof kSongs / sizeof kSongs[0];
+struct State {
+    int sel = 6;       // index into kSongs (Song of Time by default)
+    int progress = 0;  // leading notes already played right
+    int complete_frames = 0;
+    u32 prev_buttons = 0;
+    bool active = false;
+    bool logged = false;
+};
+State state;
+
+// The message window's mode while in gameplay (Main screen, no screen change), or -1 when the
+// gameplay screen is not up. The ocarina guide shows for free play (0xD) and for learning (0x20).
+int msg_mode() {
+    if (g_game.program_id != 0x0004000000125600ull) return -1;
+    if (r32(kScreenContext + 0x0Cu) != 0) return -1;
+    const u32 main = r32(kMainScreen);
+    if (!main || r32(kScreenContext + 0x08u) != main) return -1;
+    const u32 win = r32(kMessageWindow);
+    if (win < 0x00100000u || win >= 0x1FFF0000u) return -1;
+    return (int)r32(win + 0x42Cu);
+}
+bool playing() {
+    const int m = msg_mode();
+    return m == 0x0D || m == 0x20;  // free play / learning (OCARINA_AWAIT_INPUT)
+}
+bool learned(int row) {
+    const u32 quest = r32(kCommonData + 0x1F8u);
+    if (row == kScarecrowRow)
+        return r8(kCommonData + 0x12F9u) != 0 && r8(kSongTable + row * 9u) > 0;  // recorded melody
+    if (row == 14) return (quest >> 24) & 1u;             // Goron Lullaby intro
+    if (row == 12 || row == 13) return (quest >> 12) & 1u;  // Inverted/Double come with Time
+    if (row >= 0 && row <= 11) return (quest >> (6 + row)) & 1u;
+    return false;
+}
+int notes(int row, u8 *out) {
+    const u8 count = r8(kSongTable + row * 9u);
+    if (count == 0 || count > 8) return 0;
+    for (int i = 0; i < count; i++) {
+        const u8 n = r8(kSongTable + row * 9u + 1 + i);
+        if (n > 4) return 0;
+        out[i] = n;
+    }
+    return count;
+}
+int available(int *out) {
+    int n = 0;
+    for (int i = 0; i < kSongCount; i++) {
+        u8 tmp[8];
+        if (learned(kSongs[i].row) && notes(kSongs[i].row, tmp) > 0) out[n++] = i;
+    }
+    return n;
+}
+}  // namespace ocguide
+
+namespace {
+// Kept in the anonymous namespace next to the other top-screen drawing code.
+void draw_ocarina_guide(SDL_Renderer *r, const SDL_FRect &top) {
+    using namespace ocguide;
+    if (!state.active || top.w <= 0 || top.h <= 0) return;
+    int avail[kSongCount];
+    const int navail = available(avail);
+    u8 song_notes[8];
+    const int len = navail > 0 ? notes(kSongs[state.sel].row, song_notes) : 0;
+    if (len <= 0) return;
+    const float k = top.w / 400.0f;
+    float sx = 1, sy = 1;
+    SDL_GetRenderScale(r, &sx, &sy);
+    int ow = 0, oh = 0, lw = 0, lh = 0;
+    SDL_GetCurrentRenderOutputSize(r, &ow, &oh);
+    SDL_RendererLogicalPresentation mode;
+    if (SDL_GetRenderLogicalPresentation(r, &lw, &lh, &mode) && lw > 0)
+        sx *= std::min((float)ow / lw, (float)oh / lh);
+    const float tp = k * sx;  // render pixels per top-screen pixel for sharp text
+    auto P = [&](float x, float y) { return SDL_FPoint{top.x + x * k, top.y + y * k}; };
+    auto oval = [&](float cx, float cy, float rx, float ry, float rot, SDL_FColor c) {
+        constexpr int N = 18;
+        std::vector<SDL_Vertex> v;
+        v.reserve(N + 1);
+        const SDL_FPoint p0 = P(cx, cy);
+        v.push_back({{p0.x, p0.y}, c, {}});
+        for (int i = 0; i < N; i++) {
+            const float a = (float)i * (2.0f * (float)M_PI / N);
+            const float ex = std::cos(a) * rx, ey = std::sin(a) * ry;
+            const SDL_FPoint p = P(cx + ex * std::cos(rot) - ey * std::sin(rot), cy + ex * std::sin(rot) + ey * std::cos(rot));
+            v.push_back({{p.x, p.y}, c, {}});
+        }
+        std::vector<int> idx;
+        idx.reserve(N * 3);
+        for (int i = 0; i < N; i++) idx.insert(idx.end(), {0, 1 + i, 1 + (i + 1) % N});
+        SDL_RenderGeometry(r, nullptr, v.data(), (int)v.size(), idx.data(), (int)idx.size());
+    };
+    auto segment = [&](float x0, float y0, float x1, float y1, float thick, SDL_FColor c) {
+        const float dx = x1 - x0, dy = y1 - y0;
+        const float l = std::sqrt(dx * dx + dy * dy);
+        if (l < 0.01f) return;
+        const float nx = -dy / l * thick * 0.5f, ny = dx / l * thick * 0.5f;
+        SDL_FPoint a = P(x0 + nx, y0 + ny), b = P(x0 - nx, y0 - ny), cc = P(x1 - nx, y1 - ny), d = P(x1 + nx, y1 + ny);
+        SDL_Vertex v[4] = {{{a.x, a.y}, c, {}}, {{b.x, b.y}, c, {}}, {{cc.x, cc.y}, c, {}}, {{d.x, d.y}, c, {}}};
+        const int idx[6] = {0, 1, 2, 0, 2, 3};
+        SDL_RenderGeometry(r, nullptr, v, 4, idx, 6);
+    };
+    SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
+    // Panel above the clock, between the screen centre and the minimap box.
+    const float pw = 200.0f, ph = 66.0f, bx0 = (400.0f - pw) * 0.5f, by0 = 240.0f - 20.0f - ph;
+    const SDL_FRect panel{top.x + bx0 * k, top.y + by0 * k, pw * k, ph * k};
+    SDL_SetRenderDrawColorFloat(r, 0.04f, 0.04f, 0.07f, 0.82f);
+    SDL_RenderFillRect(r, &panel);
+    SDL_SetRenderDrawColorFloat(r, 0.85f, 0.72f, 0.35f, 0.88f);
+    SDL_RenderRect(r, &panel);
+    // Song title.
+    const Tex &tt = text(r, kSongs[state.sel].title, 7.2f, tp);
+    if (tt.t) {
+        const SDL_FRect td{top.x + (bx0 + (pw - tt.w) * 0.5f) * k, top.y + (by0 + 3.5f) * k, tt.w * k, tt.h * k};
+        SDL_RenderTexture(r, tt.t, nullptr, &td);
+    }
+    // Small arrows when more than one learned song is available.
+    if (navail > 1) {
+        const Tex &al = text(r, "<", 8.0f, tp);
+        const Tex &ar = text(r, ">", 8.0f, tp);
+        if (al.t) {
+            const SDL_FRect d{top.x + (bx0 + 4.0f) * k, top.y + (by0 + 6.0f) * k, al.w * k, al.h * k};
+            SDL_SetTextureAlphaModFloat(al.t, 0.75f);
+            SDL_RenderTexture(r, al.t, nullptr, &d);
+            SDL_SetTextureAlphaModFloat(al.t, 1.0f);
+        }
+        if (ar.t) {
+            const SDL_FRect d{top.x + (bx0 + pw - 4.0f - ar.w) * k, top.y + (by0 + 6.0f) * k, ar.w * k, ar.h * k};
+            SDL_SetTextureAlphaModFloat(ar.t, 0.75f);
+            SDL_RenderTexture(r, ar.t, nullptr, &d);
+            SDL_SetTextureAlphaModFloat(ar.t, 1.0f);
+        }
+    }
+    // Five-line staff, like the game's ocarina staff.
+    const float s5 = 4.2f;                       // distance between staff lines
+    const float xl = bx0 + 10.0f, xr = bx0 + pw - 10.0f;
+    const float sy0 = by0 + 26.0f;               // top staff line
+    const float ym = sy0 + 2.0f * s5;            // middle line
+    const SDL_FColor line_col{0.93f, 0.88f, 0.72f, 0.80f};
+    for (int i = 0; i < 5; i++) {
+        const SDL_FRect ln{top.x + xl * k, top.y + (sy0 + i * s5 - 0.55f) * k, (xr - xl) * k, 1.1f * k};
+        SDL_SetRenderDrawColorFloat(r, line_col.r, line_col.g, line_col.b, line_col.a);
+        SDL_RenderFillRect(r, &ln);
+    }
+    // Simple treble clef drawn as a spiral stroke at the left of the staff.
+    {
+        static const float kClef[][2] = {{-1.5f, 9.5f}, {0.5f, 11.5f}, {2.2f, 9.5f}, {1.6f, 4.0f}, {0.0f, -6.0f},
+                                         {-1.2f, -10.5f}, {-0.2f, -12.5f}, {1.4f, -11.0f}, {1.8f, -7.0f}, {0.6f, -3.0f},
+                                         {-2.4f, -1.6f}, {-4.6f, 0.4f}, {-5.0f, 3.0f}, {-3.2f, 5.4f}, {0.0f, 6.2f},
+                                         {3.4f, 5.0f}, {5.0f, 2.2f}, {4.4f, -0.8f}, {1.8f, -2.6f}, {-0.8f, -1.8f},
+                                         {-1.6f, 0.6f}, {-0.2f, 2.2f}, {1.6f, 1.4f}};
+        const float u = 0.82f, cx = bx0 + 17.5f, cy = ym;
+        for (size_t i = 1; i < sizeof kClef / sizeof kClef[0]; i++)
+            segment(cx + kClef[i - 1][0] * u, cy + kClef[i - 1][1] * u, cx + kClef[i][0] * u, cy + kClef[i][1] * u, 1.25f,
+                    {0.95f, 0.90f, 0.74f, 0.88f});
+    }
+    // Tablature notes: oval note heads on the staff, colored by button (0=L 1=R 2=Y 3=X 4=A, low to high).
+    // Played notes are filled and bright, the next one has a gold halo, and the rest stay outlined and dim.
+    static const SDL_FColor kNoteCol[5] = {{0.25f, 0.62f, 0.96f, 1}, {0.96f, 0.55f, 0.20f, 1}, {0.96f, 0.82f, 0.22f, 1},
+                                           {0.30f, 0.44f, 0.94f, 1}, {0.24f, 0.78f, 0.32f, 1}};
+    const float nx_l = bx0 + 31.0f, nx_r = xr - 3.0f;
+    const float step = std::min(21.0f, (nx_r - nx_l) / (float)len);
+    const float nx0 = nx_l + ((nx_r - nx_l) - step * len) * 0.5f + step * 0.5f;
+    const bool done = state.progress >= len;
+    for (int i = 0; i < len; i++) {
+        const float cx = nx0 + i * step;
+        const int n = song_notes[i];
+        const float cy = ym + (2 - n) * (s5 * 0.5f);  // L lowest, A highest
+        const bool lit = i < state.progress || done;
+        const bool next = i == state.progress && !done;
+        const SDL_FColor c = kNoteCol[n];
+        const float dim = lit ? 1.0f : (next ? 0.95f : 0.45f);
+        const SDL_FColor stem_c{lit || next ? 0.95f : 0.62f, lit || next ? 0.92f : 0.56f, lit || next ? 0.80f : 0.44f,
+                                lit ? 0.95f : 0.60f};
+        // Stem up from the right side of the note head.
+        segment(cx + 2.7f, cy - 0.4f, cx + 2.7f, cy - 9.6f, 1.05f, stem_c);
+        if (next || done) oval(cx, cy, 5.0f, 4.0f, -0.35f, {1.0f, 0.93f, 0.60f, done ? 0.75f : 0.92f});
+        if (!lit) {
+            oval(cx, cy, 3.4f, 2.6f, -0.35f, {c.r, c.g, c.b, 0.42f * dim});
+            oval(cx, cy, 2.5f, 1.7f, -0.35f, {0.04f, 0.04f, 0.07f, 0.88f});
+        } else {
+            oval(cx, cy, 3.4f, 2.6f, -0.35f, {0.03f, 0.03f, 0.05f, 0.92f});
+            oval(cx, cy, 2.7f, 1.9f, -0.35f, {c.r, c.g, c.b, 0.98f});
+        }
+    }
+}
+}  // namespace
+
+u32 mm3d_ocarina_input(u32 buttons) {
+    using namespace ocguide;
+    static int last_mode = -2;
+    const int mode = msg_mode();
+    if (mode != last_mode) {
+        last_mode = mode;
+        if (mode == 0x0D || mode == 0x20 || mode == 0x21 || mode == 0x1B)
+            LOG("[ocarina] msgMode=0x%x\n", mode);
+    }
+    const bool on = playing();
+    if (on != state.logged) {
+        state.logged = on;
+        LOG("[ocarina] guide %s\n", on ? "active" : "off");
+    }
+    if (!on) {
+        state.active = false;
+        state.progress = 0;
+        state.complete_frames = 0;
+        state.prev_buttons = 0;
+        return buttons;
+    }
+    int avail[kSongCount];
+    const int navail = available(avail);
+    if (navail == 0) {
+        state.active = false;
+        state.prev_buttons = buttons;
+        return buttons;
+    }
+    // Keep the selection on a learned song (first Song of Time default, else the first learned).
+    if (std::find(avail, avail + navail, state.sel) == avail + navail) {
+        state.sel = avail[0];
+        state.progress = 0;
+        state.complete_frames = 0;
+    }
+    state.active = true;
+    const u32 down = buttons & ~state.prev_buttons;
+    state.prev_buttons = buttons;
+    auto cycle = [&](int dir) {
+        int at = 0;
+        for (int i = 0; i < navail; i++)
+            if (avail[i] == state.sel) at = i;
+        state.sel = avail[(at + dir + navail) % navail];
+        state.progress = 0;
+        state.complete_frames = 0;
+    };
+    if (down & BTN_LEFT) cycle(-1);
+    if (down & BTN_RIGHT) cycle(+1);
+    u8 song_notes[8];
+    const int len = notes(kSongs[state.sel].row, song_notes);
+    if (len > 0) {
+        if (state.progress >= len) {
+            if (state.complete_frames > 0) state.complete_frames--;
+            if (state.complete_frames == 0) state.progress = 0;
+        }
+        static const u32 kNoteBits[5] = {BTN_L, BTN_R, BTN_Y, BTN_X, BTN_A};
+        int pressed = -1;
+        for (int n = 0; n < 5; n++)
+            if (down & kNoteBits[n]) {
+                pressed = n;
+                break;
+            }
+        if (pressed >= 0) {
+            if (state.progress >= len) state.progress = 0;  // start again after a finished song
+            if (state.progress < len && pressed == song_notes[state.progress]) {
+                state.progress++;
+                if (state.progress >= len) state.complete_frames = 90;  // hold the full tablature ~1.5 s
+            } else {
+                state.progress = pressed == song_notes[0] ? 1 : 0;
+            }
+        }
+    }
+    // D-pad left/right belongs to the guide while it is shown: do not pass it to the game.
+    return buttons & ~(BTN_LEFT | BTN_RIGHT);
+}
+
+void draw_mm3d_ocarina(SDL_Renderer *r, const SDL_FRect &top) { draw_ocarina_guide(r, top); }
+
+void set_mm3d_top_overlay(bool on) { g_top_overlay.store(on, std::memory_order_relaxed); }
+
+// Where the native MM3D minimap must be drawn, in 400x240 top-screen coordinates. The old
+// HUD drew it 96x72 (times the HUD scale) at the bottom right; the editor drags hud_pos[4].
+bool mm3d_minimap_target(float &x, float &y, float &w, float &h, float &opacity) {
+    if (!g_settings.hud_map || !(g_top_overlay.load(std::memory_order_relaxed) || hud_edit_mode)) return false;
+    const float hs = std::clamp(g_settings.hud_scale, 50, 180) / 100.0f;
+    w = 96.0f * hs;
+    h = 72.0f * hs;
+    x = 400.0f - w - 8.0f;
+    y = 240.0f - h - 8.0f;
+    if (g_settings.hud_custom && (g_settings.hud_pos[4][0] > 0 || g_settings.hud_pos[4][1] > 0)) {
+        x = g_settings.hud_pos[4][0] * 400.0f / 1000.0f;
+        y = g_settings.hud_pos[4][1] * 240.0f / 1000.0f;
+    }
+    opacity = std::clamp(g_settings.hud_opacity, 15, 100) / 100.0f;
+    return true;
+}
 
 void set_editing(bool on) {
     if (hud_edit_mode == on) return;

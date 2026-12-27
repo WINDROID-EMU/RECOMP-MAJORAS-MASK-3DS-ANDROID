@@ -443,6 +443,14 @@ public class SettingsActivity extends Activity {
         }
 
         @JavascriptInterface
+        public boolean openInGameHudEditor() {
+            if (!MainActivity.isInGame) return false;
+            MainActivity.requestHudEditor = true;
+            runOnUiThread(SettingsActivity.this::finish);
+            return true;
+        }
+
+        @JavascriptInterface
         public void exportSave() {
             runOnUiThread(() -> {
                 String ts = new SimpleDateFormat("yyyy-MM-dd_HHmm", Locale.US).format(new Date());

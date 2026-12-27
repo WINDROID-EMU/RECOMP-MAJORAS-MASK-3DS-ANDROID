@@ -77,6 +77,10 @@ typedef u64 __attribute__((aligned(1), may_alias)) u64_u;
 
 void rt_dispatch(CPU *c, u32 unused);
 void rt_svc(CPU *c, u32 imm);
+// MM3D native minimap hook (runtime/mm3d_minimap.cpp): called from the recompiled drawing routine
+// at 0x0059b344 (before the native map draw call) and 0x0059b34c (after it).
+void mm3d_minimap_before(CPU *c);
+void mm3d_minimap_after(CPU *c);
 // Set by the host when a thread with a higher priority than the running one became ready (an interrupt woke it):
 // generated code checks it on backward branches and calls rt_preempt, the way the 3DS kernel preempts a busy loop.
 extern volatile u32 rt_preempt_flag;
