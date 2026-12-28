@@ -1588,9 +1588,11 @@ static u32 host_input(float &rsx, float &rsy) {
             if (e.rsy) rsy = e.rsy;
         }
     if (!pad) return h;
+    // Face buttons follow the printed labels of Xbox-style (Bluetooth) pads: bottom (SOUTH) = A,
+    // right (EAST) = B, left (WEST) = X, top (NORTH) = Y.
     const std::pair<SDL_GamepadButton, u32> btns[] = {
-        {SDL_GAMEPAD_BUTTON_EAST, H_A}, {SDL_GAMEPAD_BUTTON_SOUTH, H_B}, {SDL_GAMEPAD_BUTTON_NORTH, H_X},
-        {SDL_GAMEPAD_BUTTON_WEST, H_Y}, {SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, H_L},
+        {SDL_GAMEPAD_BUTTON_SOUTH, H_A}, {SDL_GAMEPAD_BUTTON_EAST, H_B}, {SDL_GAMEPAD_BUTTON_WEST, H_X},
+        {SDL_GAMEPAD_BUTTON_NORTH, H_Y}, {SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, H_L},
         {SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, H_R}, {SDL_GAMEPAD_BUTTON_START, H_START},
         {SDL_GAMEPAD_BUTTON_BACK, H_BACK}, {SDL_GAMEPAD_BUTTON_DPAD_UP, H_DUP},
         {SDL_GAMEPAD_BUTTON_DPAD_DOWN, H_DDOWN}, {SDL_GAMEPAD_BUTTON_DPAD_LEFT, H_DLEFT},
@@ -1716,10 +1718,12 @@ static void poll_input_devices(u32 &buttons, s16 &cx, s16 &cy, bool &touch, u16 
     cy = (s16)std::lround(fy * 155);
     if (pad) {
         auto btn = [&](SDL_GamepadButton b) { return SDL_GetGamepadButton(pad, b); };
-        if (btn(SDL_GAMEPAD_BUTTON_EAST)) buttons |= BTN_A;
-        if (btn(SDL_GAMEPAD_BUTTON_SOUTH)) buttons |= BTN_B;
-        if (btn(SDL_GAMEPAD_BUTTON_NORTH)) buttons |= BTN_X;
-        if (btn(SDL_GAMEPAD_BUTTON_WEST)) buttons |= BTN_Y;
+        // Face buttons follow the printed labels of Xbox-style (Bluetooth) pads: bottom (SOUTH) = A,
+        // right (EAST) = B, left (WEST) = X, top (NORTH) = Y.
+        if (btn(SDL_GAMEPAD_BUTTON_SOUTH)) buttons |= BTN_A;
+        if (btn(SDL_GAMEPAD_BUTTON_EAST)) buttons |= BTN_B;
+        if (btn(SDL_GAMEPAD_BUTTON_WEST)) buttons |= BTN_X;
+        if (btn(SDL_GAMEPAD_BUTTON_NORTH)) buttons |= BTN_Y;
         if (btn(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER)) buttons |= BTN_L;
         if (btn(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER)) buttons |= BTN_R;
         if (btn(SDL_GAMEPAD_BUTTON_START)) buttons |= BTN_START;

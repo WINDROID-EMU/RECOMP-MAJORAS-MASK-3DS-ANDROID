@@ -691,8 +691,8 @@ bool kb_event(const SDL_Event &ev) {
         return true;
     }
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
-        if (ev.gbutton.button == SDL_GAMEPAD_BUTTON_EAST) kb_close(true);  // the 3DS's A position
-        if (ev.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH) kb_close(false);
+        if (ev.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH) kb_close(true);  // 3DS A: the pad's button labeled A (bottom)
+        if (ev.gbutton.button == SDL_GAMEPAD_BUTTON_EAST) kb_close(false);
         return true;
     case SDL_EVENT_MOUSE_BUTTON_DOWN: {
         const float d = SDL_GetWindowPixelDensity(win);
@@ -958,8 +958,8 @@ bool handle_event(const SDL_Event &ev) {
         case SDL_GAMEPAD_BUTTON_DPAD_DOWN: move(1); break;
         case SDL_GAMEPAD_BUTTON_DPAD_LEFT: act(-1); break;
         case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: act(1); break;
-        case SDL_GAMEPAD_BUTTON_EAST: act(0); break;  // the 3DS's A position
-        case SDL_GAMEPAD_BUTTON_SOUTH:                // B
+        case SDL_GAMEPAD_BUTTON_SOUTH: act(0); break;  // 3DS A: the pad's button labeled A (bottom)
+        case SDL_GAMEPAD_BUTTON_EAST:                // B
         case SDL_GAMEPAD_BUTTON_START: pop(); break;
         default: break;
         }

@@ -136,7 +136,7 @@ Mais detalhes técnicos do port estão em [`android/README.md`](android/README.m
 |---|---|---|
 | Circle Pad | Setas | Analógico esquerdo |
 | D-Pad | `I` `J` `K` `L` | D-Pad |
-| A / B / X / Y | `X` / `Z` / `S` / `A` | East / South / North / West |
+| A / B / X / Y | `X` / `Z` / `S` / `A` | South / East / West / North (rótulos A/B/X/Y de controles Xbox) |
 | L / R | `Q` / `W` | Shoulders (LB / RB) |
 | ZL / ZR | `1` / `2` | Triggers (LT / RT) |
 | C-stick (câmera) | — | Analógico direito |
