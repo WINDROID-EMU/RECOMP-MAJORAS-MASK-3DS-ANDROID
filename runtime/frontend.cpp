@@ -1300,8 +1300,29 @@ static bool shot_due(u64 n) {
     return winshot && (std::string(",") + winshot + ",").find("," + std::to_string(n) + ",") != std::string::npos;
 }
 
+// Experimental MM3D time-of-day override: writes the chosen time straight into the guest's CommonData
+// (save.time, its NPC-scheduling mirror time_copy and the is_night flag) once per present, keeping the
+// game's own update loop from drifting away from the selected time.
+static void apply_mm3d_time_override() {
+    if (g_game.program_id != 0x0004000000125600ull || !g_settings.time_override) return;
+    std::unique_lock<std::mutex> lk(kernel::kmutex, std::try_to_lock);
+    if (!lk.owns_lock()) return;
+    constexpr u32 kCommon = 0x007751D8u;
+    constexpr u32 kPlayer = kCommon + 0x120u;
+    // Same "a save is loaded" sanity check as the HUD and cheats: never touch title-screen memory.
+    const u16 health_max = r16(kPlayer + 0x1Au), health_cur = r16(kPlayer + 0x1Cu);
+    if (health_max < 48 || health_max > 320 || (health_max & 15) || health_cur > health_max) return;
+    const int minutes = ((g_settings.time_of_day % 1440) + 1440) % 1440;
+    const u16 t = (u16)(((u32)minutes << 16) / 1440u);
+    w16(kCommon + 0x20u, t);    // SaveData.time
+    w16(kCommon + 0x36A2u, t);  // time_copy (used for NPC scheduling)
+    const bool night = t < 0x4000u || t >= 0xC000u;
+    w32(kCommon + 0x0Cu, night ? 1u : 0u);  // SaveData.is_night
+}
+
 static void present() {
     static u32 top[400 * 240], bottom[320 * 240];
+    apply_mm3d_time_override();
     // faster than the 3DS: draw at most every 8 ms (~120 Hz), except the frames being captured
     static auto last_drawn = steady_clock::now();
     const auto t = steady_clock::now();

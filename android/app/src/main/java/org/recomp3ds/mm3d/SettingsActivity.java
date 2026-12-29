@@ -173,6 +173,15 @@ public class SettingsActivity extends Activity {
                 video.put("post_fx", kv.getOrDefault("post_fx", "1"));
                 video.put("smooth_alpha", parseBool(kv.get("smooth_alpha"), true));
                 video.put("unlock_fps", parseBool(kv.get("unlock_fps"), false));
+                video.put("fog_density", parseInt(kv.get("fog_density"), 100));
+                video.put("fog_color_mode", kv.getOrDefault("fog_color_mode", "0"));
+                video.put("fog_r", parseInt(kv.get("fog_r"), 255));
+                video.put("fog_g", parseInt(kv.get("fog_g"), 255));
+                video.put("fog_b", parseInt(kv.get("fog_b"), 255));
+                video.put("light_brightness", parseInt(kv.get("light_brightness"), 100));
+                video.put("light_ambient", parseInt(kv.get("light_ambient"), 100));
+                video.put("time_override", parseBool(kv.get("time_override"), false));
+                video.put("time_of_day", parseInt(kv.get("time_of_day"), 720));
 
                 boolean disabled = prefs.getBoolean(LauncherActivity.KEY_DRIVER_DISABLED, false);
                 String activeLib = prefs.getString(LauncherActivity.KEY_DRIVER_LIB, "");
@@ -304,6 +313,15 @@ public class SettingsActivity extends Activity {
                     kv.put("post_fx", String.valueOf(v.optInt("post_fx", 1)));
                     kv.put("smooth_alpha", v.optBoolean("smooth_alpha", true) ? "1" : "0");
                     kv.put("unlock_fps", v.optBoolean("unlock_fps", false) ? "1" : "0");
+                    kv.put("fog_density", String.valueOf(v.optInt("fog_density", 100)));
+                    kv.put("fog_color_mode", String.valueOf(v.optInt("fog_color_mode", 0)));
+                    kv.put("fog_r", String.valueOf(v.optInt("fog_r", 255)));
+                    kv.put("fog_g", String.valueOf(v.optInt("fog_g", 255)));
+                    kv.put("fog_b", String.valueOf(v.optInt("fog_b", 255)));
+                    kv.put("light_brightness", String.valueOf(v.optInt("light_brightness", 100)));
+                    kv.put("light_ambient", String.valueOf(v.optInt("light_ambient", 100)));
+                    kv.put("time_override", v.optBoolean("time_override", false) ? "1" : "0");
+                    kv.put("time_of_day", String.valueOf(v.optInt("time_of_day", 720)));
 
                     String drv = v.optString("driver", "system");
                     if ("system".equals(drv) || drv.isEmpty()) {

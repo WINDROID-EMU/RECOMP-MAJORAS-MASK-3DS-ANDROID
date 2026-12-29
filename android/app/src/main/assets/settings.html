@@ -400,6 +400,114 @@
 
           <div class="option-row">
             <div class="option-meta">
+              <span class="option-name">Densidade da Neblina</span>
+              <span class="option-desc">0% desliga a neblina; 100% é o padrão do jogo.</span>
+            </div>
+            <div class="option-control">
+              <div class="slider-wrap">
+                <input id="slider-fog-density" type="range" min="0" max="300" step="10" value="100" />
+                <span id="val-fog-density" class="slider-val">100%</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="option-row">
+            <div class="option-meta">
+              <span class="option-name">Cor da Neblina</span>
+              <span class="option-desc">Predefinições ou RGB personalizado (modo Experimental/RGB).</span>
+            </div>
+            <div class="option-control">
+              <select id="select-fog-color" class="pc-select">
+                <option value="0">Do jogo</option>
+                <option value="1">Branco</option>
+                <option value="2">Cinza</option>
+                <option value="3">Preto</option>
+                <option value="4">Azul</option>
+                <option value="5">Crepúsculo</option>
+                <option value="6">RGB personalizado</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="option-row">
+            <div class="option-meta">
+              <span class="option-name">Neblina R / G / B</span>
+              <span class="option-desc">Cor personalizada (0–255) quando o modo RGB está escolhido.</span>
+            </div>
+            <div class="option-control" style="display:flex; flex-direction:column; gap:6px;">
+              <div class="slider-wrap">
+                <input id="slider-fog-r" type="range" min="0" max="255" step="5" value="255" />
+                <span id="val-fog-r" class="slider-val">255</span>
+              </div>
+              <div class="slider-wrap">
+                <input id="slider-fog-g" type="range" min="0" max="255" step="5" value="255" />
+                <span id="val-fog-g" class="slider-val">255</span>
+              </div>
+              <div class="slider-wrap">
+                <input id="slider-fog-b" type="range" min="0" max="255" step="5" value="255" />
+                <span id="val-fog-b" class="slider-val">255</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="option-row">
+            <div class="option-meta">
+              <span class="option-name">Brilho da Luz Direta</span>
+              <span class="option-desc">50%–200%: escala luz difusa e especular.</span>
+            </div>
+            <div class="option-control">
+              <div class="slider-wrap">
+                <input id="slider-light-brightness" type="range" min="50" max="200" step="10" value="100" />
+                <span id="val-light-brightness" class="slider-val">100%</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="option-row">
+            <div class="option-meta">
+              <span class="option-name">Luz Ambiente</span>
+              <span class="option-desc">0%–300%: escala a luz ambiente do mundo e das luzes.</span>
+            </div>
+            <div class="option-control">
+              <div class="slider-wrap">
+                <input id="slider-light-ambient" type="range" min="0" max="300" step="10" value="100" />
+                <span id="val-light-ambient" class="slider-val">100%</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="option-row">
+            <div class="option-meta">
+              <span class="option-name">Hora do Dia (Experimental)</span>
+              <span class="option-desc">Fixa o relógio do jogo escrevendo no save; pode afetar eventos e saves.</span>
+            </div>
+            <div class="option-control">
+              <label class="switch">
+                <input id="toggle-time-override" type="checkbox" />
+                <span class="switch-slider"></span>
+              </label>
+            </div>
+          </div>
+
+          <div class="option-row">
+            <div class="option-meta">
+              <span class="option-name">Horário Fixo</span>
+              <span class="option-desc">Hora e minuto usados pela opção acima.</span>
+            </div>
+            <div class="option-control" style="display:flex; flex-direction:column; gap:6px;">
+              <div class="slider-wrap">
+                <input id="slider-time-hour" type="range" min="0" max="23" step="1" value="12" />
+                <span id="val-time-hour" class="slider-val">12h</span>
+              </div>
+              <div class="slider-wrap">
+                <input id="slider-time-minute" type="range" min="0" max="55" step="5" value="0" />
+                <span id="val-time-minute" class="slider-val">00min</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="option-row">
+            <div class="option-meta">
               <span class="option-name">Campo de Visão (FOV)</span>
               <span class="option-desc">100% = padrão, maior = visão mais aberta.</span>
             </div>
@@ -772,6 +880,8 @@
       video: {
         scale: "2", tex_filter: "0", tex_pack: "", msaa: "1", aniso: "1", gpu_perf: "0",
         fov: 100, fill_screen: true, widescreen: true, post_fx: "1", smooth_alpha: true, unlock_fps: false,
+        fog_density: 100, fog_color_mode: "0", fog_r: 255, fog_g: 255, fog_b: 255,
+        light_brightness: 100, light_ambient: 100, time_override: false, time_of_day: 720,
         driver: "system", customDriverName: ""
       },
       controls: {
@@ -900,6 +1010,25 @@
       document.getElementById("select-post-fx").value = String(appState.video.post_fx ?? "1");
       document.getElementById("toggle-smooth-alpha").checked = !!appState.video.smooth_alpha;
       document.getElementById("toggle-unlock-fps").checked = !!appState.video.unlock_fps;
+      document.getElementById("slider-fog-density").value = appState.video.fog_density ?? 100;
+      document.getElementById("val-fog-density").textContent = `${appState.video.fog_density ?? 100}%`;
+      document.getElementById("select-fog-color").value = String(appState.video.fog_color_mode ?? "0");
+      document.getElementById("slider-fog-r").value = appState.video.fog_r ?? 255;
+      document.getElementById("val-fog-r").textContent = String(appState.video.fog_r ?? 255);
+      document.getElementById("slider-fog-g").value = appState.video.fog_g ?? 255;
+      document.getElementById("val-fog-g").textContent = String(appState.video.fog_g ?? 255);
+      document.getElementById("slider-fog-b").value = appState.video.fog_b ?? 255;
+      document.getElementById("val-fog-b").textContent = String(appState.video.fog_b ?? 255);
+      document.getElementById("slider-light-brightness").value = appState.video.light_brightness ?? 100;
+      document.getElementById("val-light-brightness").textContent = `${appState.video.light_brightness ?? 100}%`;
+      document.getElementById("slider-light-ambient").value = appState.video.light_ambient ?? 100;
+      document.getElementById("val-light-ambient").textContent = `${appState.video.light_ambient ?? 100}%`;
+      document.getElementById("toggle-time-override").checked = !!appState.video.time_override;
+      const tod = Math.max(0, Math.min(1439, appState.video.time_of_day ?? 720));
+      document.getElementById("slider-time-hour").value = Math.floor(tod / 60);
+      document.getElementById("val-time-hour").textContent = `${String(Math.floor(tod / 60)).padStart(2, "0")}h`;
+      document.getElementById("slider-time-minute").value = Math.floor((tod % 60) / 5) * 5;
+      document.getElementById("val-time-minute").textContent = `${String(Math.floor((tod % 60) / 5) * 5).padStart(2, "0")}min`;
 
       const selDriver = document.getElementById("select-driver");
       selDriver.innerHTML = `<option value="system">Driver Padrão do Sistema</option>` +
@@ -960,6 +1089,35 @@
       document.getElementById("select-post-fx").addEventListener("change", e => appState.video.post_fx = e.target.value);
       document.getElementById("toggle-smooth-alpha").addEventListener("change", e => appState.video.smooth_alpha = e.target.checked);
       document.getElementById("toggle-unlock-fps").addEventListener("change", e => appState.video.unlock_fps = e.target.checked);
+      document.getElementById("slider-fog-density").addEventListener("input", e => {
+        appState.video.fog_density = Number(e.target.value);
+        document.getElementById("val-fog-density").textContent = `${e.target.value}%`;
+      });
+      document.getElementById("select-fog-color").addEventListener("change", e => appState.video.fog_color_mode = e.target.value);
+      for (const ch of ["r", "g", "b"]) {
+        document.getElementById("slider-fog-" + ch).addEventListener("input", e => {
+          appState.video["fog_" + ch] = Number(e.target.value);
+          document.getElementById("val-fog-" + ch).textContent = e.target.value;
+        });
+      }
+      document.getElementById("slider-light-brightness").addEventListener("input", e => {
+        appState.video.light_brightness = Number(e.target.value);
+        document.getElementById("val-light-brightness").textContent = `${e.target.value}%`;
+      });
+      document.getElementById("slider-light-ambient").addEventListener("input", e => {
+        appState.video.light_ambient = Number(e.target.value);
+        document.getElementById("val-light-ambient").textContent = `${e.target.value}%`;
+      });
+      document.getElementById("toggle-time-override").addEventListener("change", e => appState.video.time_override = e.target.checked);
+      function updateTimeOfDay() {
+        const h = Number(document.getElementById("slider-time-hour").value);
+        const m = Number(document.getElementById("slider-time-minute").value);
+        appState.video.time_of_day = h * 60 + m;
+        document.getElementById("val-time-hour").textContent = `${String(h).padStart(2, "0")}h`;
+        document.getElementById("val-time-minute").textContent = `${String(m).padStart(2, "0")}min`;
+      }
+      document.getElementById("slider-time-hour").addEventListener("input", updateTimeOfDay);
+      document.getElementById("slider-time-minute").addEventListener("input", updateTimeOfDay);
       document.getElementById("select-driver").addEventListener("change", e => {
         appState.video.driver = e.target.value;
         updateDriverLabel();

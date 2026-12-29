@@ -18,6 +18,27 @@ namespace fs = std::filesystem;
 
 Settings g_settings;
 std::atomic<float> g_widescreen_x_scale{1.0f};
+std::atomic<u32> g_graphics_revision{1};
+
+namespace {
+struct GraphicsSnapshot {
+    int fog_density, fog_color_mode, fog_r, fog_g, fog_b;
+    int light_brightness, light_ambient;
+    bool operator==(const GraphicsSnapshot &) const = default;
+};
+GraphicsSnapshot gfx_snapshot{};
+bool gfx_snapshot_valid = false;
+void note_graphics_settings() {
+    const Settings &s = g_settings;
+    GraphicsSnapshot cur{s.fog_density, s.fog_color_mode, s.fog_r, s.fog_g, s.fog_b,
+                         s.light_brightness, s.light_ambient};
+    if (!gfx_snapshot_valid || !(cur == gfx_snapshot)) {
+        gfx_snapshot = cur;
+        gfx_snapshot_valid = true;
+        g_graphics_revision.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+}  // namespace
 
 static std::string settings_path() { return kernel::save_root() + "/settings.ini"; }
 
@@ -102,6 +123,15 @@ void settings_load() {
     num("post_fx", s.post_fx);
     s.post_fx = std::clamp(s.post_fx, 0, 2);
     num("smooth_alpha", s.smooth_alpha);
+    num("fog_density", s.fog_density);
+    num("fog_color_mode", s.fog_color_mode);
+    num("fog_r", s.fog_r);
+    num("fog_g", s.fog_g);
+    num("fog_b", s.fog_b);
+    num("light_brightness", s.light_brightness);
+    num("light_ambient", s.light_ambient);
+    num("time_override", s.time_override);
+    num("time_of_day", s.time_of_day);
     s.scale = std::clamp(s.scale, 0, 6);
     s.gpu_perf = std::clamp(s.gpu_perf, 0, 3);
     s.layout = std::max(s.layout, 0);  // (the frontend clamps it to its layouts)
@@ -117,6 +147,15 @@ void settings_load() {
     s.pip_corner = std::clamp(s.pip_corner, 0, 3);
     s.pip_size = std::clamp(s.pip_size, 15, 80);
     s.hud = std::clamp(s.hud, 0, 2);
+    s.fog_density = std::clamp(s.fog_density, 0, 300);
+    s.fog_color_mode = std::clamp(s.fog_color_mode, 0, (int)FOG_COLOR_COUNT - 1);
+    s.fog_r = std::clamp(s.fog_r, 0, 255);
+    s.fog_g = std::clamp(s.fog_g, 0, 255);
+    s.fog_b = std::clamp(s.fog_b, 0, 255);
+    s.light_brightness = std::clamp(s.light_brightness, 50, 200);
+    s.light_ambient = std::clamp(s.light_ambient, 0, 300);
+    s.time_of_day = std::clamp(s.time_of_day, 0, 1439);
+    note_graphics_settings();
     // the GPU backend reads these once at startup; an environment variable given at launch wins
     setenv("GPU_MSAA", std::to_string(s.msaa).c_str(), 0);
     setenv("GPU_ANISO", std::to_string(s.aniso).c_str(), 0);
@@ -149,7 +188,12 @@ void settings_save() {
     for (int i = 0; i < 7; i++)
         f << "\nhud_pos_" << i << "=" << s.hud_pos[i][0] << ',' << s.hud_pos[i][1];
     f << "\nlanguage=" << s.language << "\nlanguage_pack=" << s.language_pack
-      << "\nwidescreen=" << s.widescreen << "\npost_fx=" << s.post_fx << "\nsmooth_alpha=" << s.smooth_alpha << "\n";
+      << "\nwidescreen=" << s.widescreen << "\npost_fx=" << s.post_fx << "\nsmooth_alpha=" << s.smooth_alpha
+      << "\nfog_density=" << s.fog_density << "\nfog_color_mode=" << s.fog_color_mode
+      << "\nfog_r=" << s.fog_r << "\nfog_g=" << s.fog_g << "\nfog_b=" << s.fog_b
+      << "\nlight_brightness=" << s.light_brightness << "\nlight_ambient=" << s.light_ambient
+      << "\ntime_override=" << s.time_override << "\ntime_of_day=" << s.time_of_day << "\n";
+    note_graphics_settings();
 }
 
 // ---- saves

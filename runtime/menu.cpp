@@ -294,6 +294,61 @@ std::vector<Row> rows(Page p) {
                                                                 "No blending either"}; return names[s.gpu_perf]; }(),
                      "Simplifies the generated fragment shaders. Takes effect on the next draw; 2 and 3 change how the game looks a lot.",
                      [&s](int d) { cycle(s.gpu_perf, {0, 1, 2, 3}, d); }});
+        r.push_back({"Fog & lighting", "", "Runtime overrides: applied to the next draw without changing the game's data.", nullptr, nullptr, true});
+        r.push_back({"Fog density", std::to_string(s.fog_density) + "%",
+                     s.fog_density == 0 ? "Off (fog disabled)." : "Scales the game's fog opacity (0% turns it off).",
+                     [&s](int d) { s.fog_density = std::clamp(s.fog_density + d * 10, 0, 300); }});
+        {
+            static const char *const names[] = {"Game", "White", "Gray", "Black", "Blue", "Dusk", "Custom RGB"};
+            r.push_back({"Fog color", names[std::clamp(s.fog_color_mode, 0, (int)FOG_COLOR_COUNT - 1)],
+                         s.fog_color_mode == FOG_COLOR_GAME ? "Uses the color the game chose."
+                                                            : "Overrides the color fog fades to.",
+                         [&s](int d) {
+                             s.fog_color_mode = (s.fog_color_mode + d + FOG_COLOR_COUNT) % FOG_COLOR_COUNT;
+                         }});
+        }
+        if (s.fog_color_mode == FOG_COLOR_CUSTOM) {
+            r.push_back({"Fog red", std::to_string(s.fog_r), "", [&s](int d) {
+                             s.fog_r = std::clamp(s.fog_r + d * 5, 0, 255);
+                         }});
+            r.push_back({"Fog green", std::to_string(s.fog_g), "", [&s](int d) {
+                             s.fog_g = std::clamp(s.fog_g + d * 5, 0, 255);
+                         }});
+            r.push_back({"Fog blue", std::to_string(s.fog_b), "", [&s](int d) {
+                             s.fog_b = std::clamp(s.fog_b + d * 5, 0, 255);
+                         }});
+        }
+        r.push_back({"Light brightness", std::to_string(s.light_brightness) + "%",
+                     "Scales direct diffuse and specular lighting.",
+                     [&s](int d) { s.light_brightness = std::clamp(s.light_brightness + d * 10, 50, 200); }});
+        r.push_back({"Ambient light", std::to_string(s.light_ambient) + "%",
+                     "Scales ambient light from the world and from lights.",
+                     [&s](int d) { s.light_ambient = std::clamp(s.light_ambient + d * 10, 0, 300); }});
+        if (g_game.program_id == 0x0004000000125600ull) {
+            auto hhmm = [](int minutes) {
+                char b[8];
+                snprintf(b, sizeof b, "%02d:%02d", (minutes / 60) % 24, minutes % 60);
+                return std::string(b);
+            };
+            r.push_back({"Experimental time of day", onoff(s.time_override),
+                         "Overrides the in-game clock by writing the save data directly. May affect events and saves.",
+                         [&s](int) { s.time_override = !s.time_override; }});
+            if (s.time_override) {
+                r.push_back({"Time of day", hhmm(s.time_of_day), "The in-game clock is fixed at this time.",
+                             [&s](int d) {
+                                 const int m = s.time_of_day % 60;
+                                 const int h = ((s.time_of_day / 60 + d) % 24 + 24) % 24;
+                                 s.time_of_day = h * 60 + m;
+                             }});
+                r.push_back({"Minute", hhmm(s.time_of_day).substr(3),
+                             "5-minute steps; left/right wrap around the hour.",
+                             [&s](int d) {
+                                 const int h = s.time_of_day / 60;
+                                 const int m = ((s.time_of_day % 60 + d * 5) % 60 + 60) % 60;
+                                 s.time_of_day = h * 60 + m;
+                             }});
+            }
+        }
         if (gpu::texture_filter_count() > 1)
             r.push_back({"Upscale textures", gpu::texture_filter_name(s.tex_filter),
                          "Sharpens the game's small textures: Sharp for crisp cartoon edges, Smooth for softer art.",

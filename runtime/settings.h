@@ -9,6 +9,17 @@
 
 #include "rt.h"
 
+enum FogColorMode : int {
+    FOG_COLOR_GAME = 0,  // use the game's FOG_COLOR register
+    FOG_COLOR_WHITE,
+    FOG_COLOR_GRAY,
+    FOG_COLOR_BLACK,
+    FOG_COLOR_BLUE,
+    FOG_COLOR_DUSK,
+    FOG_COLOR_CUSTOM,    // use fog_r / fog_g / fog_b
+    FOG_COLOR_COUNT,
+};
+
 struct Settings {
     int scale = 0;          // internal resolution: 0 auto (from the window), 1-4
 #if defined(__ANDROID__)
@@ -74,10 +85,20 @@ struct Settings {
     bool widescreen = true;        // true 3D widescreen when fill_screen is enabled (16:9 / 20:9 without stretching UI)
     int post_fx = 1;               // 0 off, 1 CAS sharpening, 2 CAS + OLED vibrance/contrast
     bool smooth_alpha = true;      // MSAA alpha-to-coverage for alpha-tested 3D geometry
+    // shared GPU draw-state overrides (MM3D / fog + fragment lighting)
+    int fog_density = 100;         // percent (0..300): scales the fog LUT; 0 disables fog
+    int fog_color_mode = FOG_COLOR_GAME;  // FogColorMode
+    int fog_r = 255, fog_g = 255, fog_b = 255;  // custom fog color (0..255 each)
+    int light_brightness = 100;    // percent (50..200): direct (diffuse + specular) light multiplier
+    int light_ambient = 100;       // percent (0..300): ambient light multiplier
+    // experimental MM3D time-of-day override (writes CommonData through the guest memory)
+    bool time_override = false;
+    int time_of_day = 12 * 60;     // minutes since midnight (0..1439)
 };
 
 extern Settings g_settings;
 extern std::atomic<float> g_widescreen_x_scale;
+extern std::atomic<u32> g_graphics_revision;  // incremented when draw-state overrides change
 
 void settings_load();  // also exports the launch-time settings to the GPU backend's environment variables
 void settings_save();

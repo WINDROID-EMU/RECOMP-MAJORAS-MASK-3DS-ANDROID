@@ -2,9 +2,11 @@
 // rasterizer with the full per-fragment pipeline (textures, lighting, TEV, fog, alpha / stencil /
 // depth tests, blending, logic ops) operating on PICA tiled framebuffers in guest memory.
 #include <algorithm>
+#include <memory>
 
 #include "gpu/pica.h"
 #include "gpu/perf.h"
+#include "settings.h"
 
 #if defined(__aarch64__)
 #include <arm_neon.h>
@@ -368,6 +370,78 @@ static DepthUse depth_use(const RTConfig &rt) {
     return {(dcm & 1) != 0, writable && ((dcm >> 12) & 1), (regs[R::STENCIL_TEST] & 1) && rt.depth_fmt == 3};
 }
 
+// Runtime graphics overrides (settings.ini / the in-game Graphics menu). They change only the DrawState
+// snapshot that both the software rasterizer and the hardware backends consume: PICA registers and guest
+// memory are left untouched.
+static u32 fog_override_color() {
+    auto rgb = [](int r, int g, int b) -> u32 {
+        return (u32)r | ((u32)g << 8) | ((u32)b << 16);
+    };
+    switch (g_settings.fog_color_mode) {
+    case FOG_COLOR_WHITE: return rgb(255, 255, 255);
+    case FOG_COLOR_GRAY: return rgb(128, 128, 128);
+    case FOG_COLOR_BLACK: return rgb(0, 0, 0);
+    case FOG_COLOR_BLUE: return rgb(72, 120, 200);
+    case FOG_COLOR_DUSK: return rgb(224, 128, 80);
+    case FOG_COLOR_CUSTOM:
+        return rgb(std::clamp(g_settings.fog_r, 0, 255), std::clamp(g_settings.fog_g, 0, 255),
+                   std::clamp(g_settings.fog_b, 0, 255));
+    default: return 0;
+    }
+}
+
+static std::shared_ptr<const FogLut> scaled_fog_lut(const std::shared_ptr<const FogLut> &base, int density) {
+    static std::shared_ptr<const FogLut> cached_base;
+    static std::shared_ptr<const FogLut> cached_scaled;
+    static int cached_density = -1;
+    if (density == 100) return base;
+    if (cached_base == base && cached_density == density && cached_scaled) return cached_scaled;
+    auto scaled = std::make_shared<FogLut>();
+    const float k = density / 100.0f;
+    for (u32 i = 0; i < 128; i++) {
+        scaled->vd[i][0] = base->vd[i][0] * k;
+        scaled->vd[i][1] = base->vd[i][1] * k;
+    }
+    cached_base = base;
+    cached_scaled = scaled;
+    cached_density = density;
+    return scaled;
+}
+
+static void apply_graphics_settings(DrawState &ds) {
+    if (!ds.need_shade) return;
+    const Settings &s = g_settings;
+    if (ds.fog) {
+        const int density = std::clamp(s.fog_density, 0, 300);
+        if (density == 0) {
+            ds.fog = false;  // 0% disables fog entirely
+        } else if (density != 100 && ds.fog_lut) {
+            ds.fog_lut = scaled_fog_lut(ds.fog_lut, density);
+        }
+        if (s.fog_color_mode != FOG_COLOR_GAME) ds.fog_color = fog_override_color();
+    }
+    if (ds.lighting) {
+        const float brightness = std::clamp(s.light_brightness, 50, 200) / 100.0f;
+        const float ambient = std::clamp(s.light_ambient, 0, 300) / 100.0f;
+        LightingState &ls = ds.light;
+        if (brightness != 1.0f) {
+            for (u32 i = 0; i < ls.num_lights; i++) {
+                LightState &lt = ls.lights[i];
+                for (int c = 0; c < 3; c++) {
+                    lt.spec0[c] *= brightness;
+                    lt.spec1[c] *= brightness;
+                    lt.diffuse[c] *= brightness;
+                }
+            }
+        }
+        if (ambient != 1.0f) {
+            for (u32 i = 0; i < ls.num_lights; i++)
+                for (int c = 0; c < 3; c++) ls.lights[i].ambient[c] *= ambient;
+            for (int c = 0; c < 3; c++) ls.global_ambient[c] *= ambient;
+        }
+    }
+}
+
 static void build_draw_state(DrawState &ds) {
     const u32 *regs = g.regs;
     update_luts();
@@ -610,6 +684,7 @@ static void build_draw_state(DrawState &ds) {
         if (ds.lighting) ag |= AG_QUAT | AG_VIEW;
     }
     ds.attr_groups = ag;
+    apply_graphics_settings(ds);  // runtime fog/lighting overrides before perf shortcuts simplify the state
     perf_apply(ds);  // optional low-power shortcuts: simplify the state before it becomes a shader key
 }
 
@@ -656,6 +731,12 @@ static void claim_depth(const RTConfig &rt) {
 }
 
 DrawState *draw_state() {
+    static u32 last_graphics_revision = 0;
+    const u32 graphics_revision = g_graphics_revision.load(std::memory_order_relaxed);
+    if (graphics_revision != last_graphics_revision) {
+        last_graphics_revision = graphics_revision;
+        g.ds_version = 0;  // settings changed live: rebuild the cached state on the next draw
+    }
     if (g.ds && g.ds_version == g.regs_version) return g.ds;
     RTConfig rt;
     rt_from_regs(rt);

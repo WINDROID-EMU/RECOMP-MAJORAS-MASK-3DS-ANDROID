@@ -861,10 +861,10 @@ void draw_mm3d_hud(SDL_Renderer *r, const SDL_FRect &top, SDL_Texture *bottom) {
         const u32 new_screen = r32(0x0072F5BCu + 0x0Cu);
         if (!main_screen || active_screen != main_screen || new_screen != 0) return;
 
-        // SaveData starts at CommonData (0x7751D8)
-        extra_time_speed = (s32)r32(0x007751D8u + 0x08u);
-        game_day = (s32)r32(0x007751D8u + 0x0Cu);
-        game_time = r16(0x007751D8u + 0x18u);
+        // CommonData (0x7751D8) -> SaveData: extra_time_speed +0x10, day +0x14, time +0x20
+        extra_time_speed = (s32)r32(0x007751D8u + 0x10u);
+        game_day = (s32)r32(0x007751D8u + 0x14u);
+        game_time = r16(0x007751D8u + 0x20u);
 
         // CommonData (0x7751D8): save.player starts at +0x120 (verified against save0.bin: "Link" at +0x128)
         constexpr u32 kPlayer = 0x007751D8u + 0x0120u;
